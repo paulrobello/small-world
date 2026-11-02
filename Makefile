@@ -81,9 +81,10 @@ test:
 		node "$$test" || exit 1; \
 	done
 
-# Run all tests and local verification
-checkall: test
-	$(MAKE) lint
+# Run all tests and local verification. Lint rides the prerequisite list
+# so a lint slip fails before the tests run (fail-fast gate ordering).
+checkall: lint
+	$(MAKE) test
 	$(MAKE) build
 
 # CI-parity gate: CI (deploy.yml) runs exactly this target before deploying,
