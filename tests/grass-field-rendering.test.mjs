@@ -4,7 +4,7 @@ import { BIOMES } from '../src/biomes.js';
 import { mulberry32 } from '../src/seed.js';
 
 globalThis.__APP_VERSION__ = 'test';
-const { makeGrassField, tintGrassField } = await import('../src/grass.js');
+const { makeGrassField, makeGrassMaterial, stepGrass, tintGrassField } = await import('../src/grass.js');
 const biome = BIOMES.find((b) => b.id === 'verdant');
 const originalRandom = Math.random;
 
@@ -38,7 +38,68 @@ for (let i = 0; i < attributes.position.count; i++) {
 assert.ok(!mesh.material.vertexColors || attributes.color, 'Unbound vertex colors black out the instance tint.');
 assert.ok(mesh.instanceColor.count > mesh.count, 'Reserved density slots need colors too.');
 assert.equal(mesh.instanceColor.count, attributes.aWindSeed.count);
-assert.deepEqual(mesh.instanceColor.array, field().instanceColor.array, 'Tint must repeat by seed.');
+
+const camera = new THREE.PerspectiveCamera(38, 1.6, 0.03, 400);
+const renderer = { getCurrentViewport: v => v.set(0, 0, 1600, 1000) };
+const shader = { ...THREE.ShaderLib.standard, uniforms: {} };
+mesh.material.onBeforeCompile(shader);
+const profile = shader.uniforms.uBladeProfile.value;
+const count = mesh.count;
+function drawAt(distance) {
+  camera.position.z = distance;
+  camera.updateMatrixWorld();
+  mesh.onBeforeRender(renderer, null, camera);
+  assert.equal(mesh.count, count, 'Detail must never remove a tuft.');
+  const positions = attributes.position.clone();
+  for (let i = 0; i < positions.count; i++) {
+    const tip = attributes.aTipFactor.getX(i);
+    const scale = tip === 0 ? profile.x : tip === 0.5 ? profile.y : 1;
+    positions.setXYZ(i, positions.getX(i) * scale, tip === 0.5 ? profile.z * 0.34 : positions.getY(i), positions.getZ(i) * scale);
+  }
+  let drawnArea = 0;
+  for (let i = 0; i < mesh.geometry.drawRange.count; i += 3) {
+    triangle.setFromAttributeAndIndices(positions, ...index.array.subarray(i, i + 3));
+    drawnArea += triangle.getArea();
+  }
+  assert.ok(Math.abs(area - drawnArea) < 1e-7, 'The bend row must conserve blade area throughout the transition.');
+  return mesh.geometry.drawRange.count / 3;
+}
+
+assert.equal(drawAt(24.62), 6);
+assert.deepEqual(profile.toArray(), [1, 1, 0.5]);
+assert.equal(drawAt(40), 6);
+assert.ok(profile.z > 0.5 && profile.z < 1, 'The bend row rises before the draw range changes.');
+assert.equal(drawAt(69.7), 2);
+assert.deepEqual(profile.toArray(), [1.3, 0, 1]);
+assert.equal(drawAt(147.45), 2);
+assert.equal(new Set(index.array.subarray(0, 6)).size, 6, 'Both crossed planes retain their own normals.');
+camera.zoom = 3;
+camera.updateProjectionMatrix();
+assert.equal(drawAt(69.7), 6, 'Optical zoom restores detail.');
+camera.zoom = 1;
+camera.updateProjectionMatrix();
+mesh.scale.setScalar(2.5);
+mesh.updateMatrixWorld();
+assert.equal(drawAt(69.7), 6, 'Larger worlds restore detail.');
+mesh.scale.setScalar(1);
+mesh.updateMatrixWorld();
+stepGrass(camera);
+assert.equal(drawAt(69.7), 6, 'A first-person camera far from the origin still sees detailed grass.');
+const ortho = new THREE.OrthographicCamera(-80, 80, 50, -50);
+mesh.onBeforeRender(renderer, null, ortho);
+assert.equal(mesh.geometry.drawRange.count, 6);
+ortho.zoom = 6;
+ortho.updateProjectionMatrix();
+mesh.onBeforeRender(renderer, null, ortho);
+assert.equal(mesh.geometry.drawRange.count, 18);
+
+const inspect = makeGrassMaterial(biome, { disableFade: true });
+assert.deepEqual(inspect.uniforms.uBladeProfile.value.toArray(), [1, 1, 0.5]);
+assert.equal(inspect.blade.index.count, 18);
+const live = field();
+assert.deepEqual(mesh.instanceColor.array, live.instanceColor.array, 'Tint must repeat by seed.');
+mesh.onBeforeRender(renderer, null, new THREE.OrthographicCamera(-80, 80, 50, -50));
+assert.equal(mesh.geometry.drawRange.count, 18, 'A separate portal field keeps its original detail.');
 
 // Isolate the wash from the two random per-blade color rolls.
 let rolls = 0;

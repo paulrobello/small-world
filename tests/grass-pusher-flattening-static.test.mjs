@@ -17,7 +17,7 @@ assert.match(
 
 assert.match(
   grassSource,
-  /float\s+pushBladeWeight\s*=\s*mix\(aTipFactor \* aTipFactor,\s*aTipFactor \* \(0\.45 \+ 0\.55 \* aTipFactor\),\s*pushCore\);/,
+  /float\s+pushBladeWeight\s*=\s*mix\(tip \* tip,\s*tip \* \(0\.45 \+ 0\.55 \* tip\),\s*pushCore\);/,
   'grass pusher shader should strengthen mid-blade bending while keeping roots anchored at aTipFactor=0'
 );
 

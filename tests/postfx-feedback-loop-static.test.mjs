@@ -53,6 +53,17 @@ assert.ok(occlusion >= 0 && shader.indexOf('vec3 glow = texture2D(tBloom') > occ
 assert.match(shader, /base\.rgb \+= glow \* inversesqrt\(1\.0 \+ peak \* peak\)/,
   'Compress the bloom contribution by one shared factor to preserve RGB ratios');
 
+// Count the calls in the actual material. A loop would multiply the fetches.
+assert.equal(shader.match(/texture2D\(tDepth,/g).length, 1);
+assert.equal(shader.match(/linDepth\(vUv/g).length, 9, 'One center plus four taps per effect, previously 11');
+assert.doesNotMatch(shader, /\b(for|while)\s*\(/);
+assert.match(shader, /if \(uOutlineStrength [^{]*ink > 0\.0\) \{[^}]*linDepth\(/,
+  'Distant outlines must skip neighbor reads');
+assert.match(shader, /if \(uAoStrength [^{]*contact > 0\.0\) \{[^}]*linDepth\(/,
+  'Distant contacts must skip neighbor reads');
+assert.match(shader, /rightUp \+ leftDown - 2\.0 \* depth/, 'Only ink the foreground side of a depth step');
+assert.match(shader, /min\(gap, gap \+ gap\.zwxy\)/, 'Opposing contact samples cancel a steady slope');
+
 const upsamples = draws.filter(draw => draw.uniforms?.uScatter);
 assert.equal(upsamples.length, 4, 'Retain the entire five-mip pyramid');
 let fetches = 0;
@@ -116,9 +127,14 @@ assert.equal(scene.fog.density, 0.02 * 0.55, 'Cloud stroll adjusts the unscaled 
 updateOrbitFog(scene.fog, 2);
 assert.equal(scene.fog.density, 0.01, 'Low-effects mode has no depth pass');
 
-fx.setOutline(false);
-fx.setAo(false);
 fx.setDepthFog(false);
+for (const [outline, ao] of [[true, false], [false, true], [true, true], [false, false]]) {
+  fx.setOutline(outline);
+  fx.setAo(ao);
+  assert.equal(fx.isActive(), outline || ao);
+  assert.equal(fx.depthFXPass.uniforms.uOutlineStrength.value, Number(outline));
+  assert.equal(fx.depthFXPass.uniforms.uAoStrength.value, Number(ao));
+}
 scene.fog._baseDensity = 0;
 updateOrbitFog(scene.fog, 2, fx.depthFXPass);
 assert.equal(scene.fog.density, 0);
@@ -130,6 +146,12 @@ draws.length = 0;
 fx.render(scene, camera);
 assert.equal(draws.length, 3);
 assert.equal(draws[1].uniforms.tDiffuse.value, prepass.texture, 'Tilt alone reads the scene directly');
+const tilt = draws[1].material.fragmentShader;
+assert.match(tilt, /if \(bandMask < 1\.0\) \{[^}]*readViewDist\(vUv\)/,
+  'The fully blurred screen bands need no depth sample');
+assert.equal(tilt.match(/texture2D\(tDiffuse,/g).length, 13, 'Keep the full hexagonal blur kernel');
+assert.match(tilt, /mix\(center\.rgb, fromGamma\(g\), smoothstep\(0\.5, 1\.0, radius\)\)/,
+  'Blur must start smoothly at the centered sample');
 fx.setUnderwaterTint(new THREE.Color(0x2299cc), 0.2);
 draws.length = 0;
 fx.render(scene, camera);

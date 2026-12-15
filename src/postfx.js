@@ -227,15 +227,17 @@ const _tiltShiftShader = {
       float dy = abs(vUv.y - uFocus);
       float bandMask = smoothstep(uBandHalfWidth, uBandHalfWidth + uBandFalloff, dy);
 
-      float dist = readViewDist(vUv);
-      float dz = abs(dist - uFocusZ);
-      float depthMask = smoothstep(uDepthHalfRange, uDepthHalfRange + uDepthFalloff, dz);
-
-      float mask = max(bandMask, depthMask);
+      float mask = bandMask;
+      if (bandMask < 1.0) {
+        float dz = abs(readViewDist(vUv) - uFocusZ);
+        float depthMask = smoothstep(uDepthHalfRange, uDepthHalfRange + uDepthFalloff, dz);
+        mask = max(bandMask, depthMask);
+      }
       float radius = mask * uBlurAmount;
 
+      vec4 center = texture2D(tDiffuse, vUv);
       if (radius < 0.5) {
-        gl_FragColor = texture2D(tDiffuse, vUv);
+        gl_FragColor = center;
         return;
       }
 
@@ -248,8 +250,7 @@ const _tiltShiftShader = {
       float jitter = fract(sin(dot(vUv, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
       float cj = cos(jitter), sj = sin(jitter);
       mat2 rot = mat2(cj, -sj, sj, cj);
-      vec3 g = vec3(0.0);
-      g += toGamma(texture2D(tDiffuse, vUv).rgb) * 0.20;
+      vec3 g = toGamma(center.rgb) * 0.20;
       // inner hex, r = 0.5, weights 0.08 each → 0.48 total
       g += toGamma(texture2D(tDiffuse, vUv + rot * vec2( 0.5000,  0.0000) * px).rgb) * 0.08;
       g += toGamma(texture2D(tDiffuse, vUv + rot * vec2( 0.2500,  0.4330) * px).rgb) * 0.08;
@@ -265,7 +266,8 @@ const _tiltShiftShader = {
       g += toGamma(texture2D(tDiffuse, vUv + rot * vec2( 0.0000, -1.0000) * px).rgb) * 0.0533;
       g += toGamma(texture2D(tDiffuse, vUv + rot * vec2( 0.8660, -0.5000) * px).rgb) * 0.0535;
 
-      gl_FragColor = vec4(fromGamma(g), 1.0);
+      // Ease into the kernel so a moving focal plane has no hard half-pixel seam.
+      gl_FragColor = vec4(mix(center.rgb, fromGamma(g), smoothstep(0.5, 1.0, radius)), 1.0);
     }
   `,
 };
@@ -326,48 +328,32 @@ const _depthFXShader = {
       float depth = needsDepth ? linDepth(vUv) : uCameraFar;
       vec2 px = 1.0 / uResolution;
 
-      // ── outlines: sobel-on-linear-depth, normalized so close edges read
-      // the same as distant ones. Skip the sky (far plane) — its depth
-      // discontinuity to foreground would draw a hard line around the world.
       float skyMask = step(depth, uCameraFar * 0.95);
-      if (uOutlineStrength > 0.001 && skyMask > 0.5) {
-        float t = uOutlineThickness;
-        float dL = linDepth(vUv + vec2(-t, 0.0) * px);
-        float dR = linDepth(vUv + vec2( t, 0.0) * px);
-        float dU = linDepth(vUv + vec2( 0.0,  t) * px);
-        float dD = linDepth(vUv + vec2( 0.0, -t) * px);
-        // Per-pixel scale: contrast as a fraction of local depth so far
-        // objects don't out-edge near ones.
-        float scale = max(depth, 0.1) * 0.04;
-        float edge = (abs(dL - dR) + abs(dU - dD)) / scale;
-        edge = clamp(edge - 1.0, 0.0, 1.0); // ignore mild slope, keep cliffs/silhouettes
-        float k = edge * uOutlineStrength * mix(0.42, 0.15, smoothstep(18.0, 95.0, depth));
-        base.rgb *= (1.0 - k);
+
+      // Opposite samples cancel a steady slope. Positive curvature puts
+      // the ink on the foreground side only, leaving the background clean.
+      float ink = 1.0 - smoothstep(20.0, 100.0, depth);
+      if (uOutlineStrength > 0.001 && skyMask > 0.5 && ink > 0.0) {
+        vec2 t = uOutlineThickness * px;
+        vec2 rightUp = vec2(linDepth(vUv + vec2(t.x, 0.0)), linDepth(vUv + vec2(0.0, t.y)));
+        vec2 leftDown = vec2(linDepth(vUv - vec2(t.x, 0.0)), linDepth(vUv - vec2(0.0, t.y)));
+        vec2 ridge = rightUp + leftDown - 2.0 * depth;
+        float edge = smoothstep(0.03, 0.08, max(ridge.x, ridge.y) / max(depth, 0.75));
+        base.rgb *= 1.0 - edge * uOutlineStrength * ink * 0.34;
       }
 
-      // ── contact AO: 6-tap ring of depth comparisons. If a neighbour is
-      // closer to the camera than this fragment by more than a small
-      // threshold, accumulate occlusion. Approximate, stylized, cheap.
-      if (uAoStrength > 0.001 && skyMask > 0.5) {
-        float r = uAoRadius;
-        float occ = 0.0;
-        // hex ring
-        vec2 dirs[6];
-        dirs[0] = vec2( 1.000,  0.000);
-        dirs[1] = vec2( 0.500,  0.866);
-        dirs[2] = vec2(-0.500,  0.866);
-        dirs[3] = vec2(-1.000,  0.000);
-        dirs[4] = vec2(-0.500, -0.866);
-        dirs[5] = vec2( 0.500, -0.866);
-        for (int i = 0; i < 6; i++) {
-          float nd = linDepth(vUv + dirs[i] * r * px);
-          float diff = depth - nd;
-          // Distant silhouettes cannot cast contact shadows on the background.
-          occ += smoothstep(0.05, 0.55, diff) * (1.0 - smoothstep(0.6, 2.0, diff));
-        }
-        occ /= 6.0;
-        float k = occ * uAoStrength * 0.5;
-        base.rgb *= (1.0 - k);
+      // The wider diagonal pairs shade concave contacts. Test the original
+      // depth gaps for range so a distant silhouette cannot cast a shadow.
+      float contact = 1.0 - smoothstep(24.0, 72.0, depth);
+      if (uAoStrength > 0.001 && skyMask > 0.5 && contact > 0.0) {
+        vec2 r = 0.70710678 * uAoRadius * px;
+        vec2 s = vec2(-r.x, r.y);
+        vec4 gap = depth - vec4(linDepth(vUv + r), linDepth(vUv + s),
+                                linDepth(vUv - r), linDepth(vUv - s));
+        vec4 cavity = min(gap, gap + gap.zwxy);
+        vec4 near = smoothstep(0.05, 0.45, cavity) * (1.0 - smoothstep(0.6, 2.0, gap));
+        float occ = dot(near, vec4(0.25));
+        base.rgb *= 1.0 - occ * uAoStrength * contact * 0.4;
       }
 
       // The world already has FogExp2. Keep some contrast at the back

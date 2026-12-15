@@ -184,6 +184,7 @@ export function makeGrassMaterial(biome, opts = {}) {
     uPusherMasks: { value: new Uint32Array(PUSHER_GRID_SIZE * 4) },
     uPusherGridScale: { value: 1 },
     uHeightMul: { value: 1.0 },
+    uBladeProfile: { value: new THREE.Vector3(1, 1, 0.5) },
   };
 
   mat.onBeforeCompile = (shader) => {
@@ -202,6 +203,7 @@ export function makeGrassMaterial(biome, opts = {}) {
     shader.uniforms.uPusherMasks = uniforms.uPusherMasks;
     shader.uniforms.uPusherGridScale = uniforms.uPusherGridScale;
     shader.uniforms.uHeightMul = uniforms.uHeightMul;
+    shader.uniforms.uBladeProfile = uniforms.uBladeProfile;
 
     shader.vertexShader = replaceOrWarn(
       shader.vertexShader,
@@ -220,6 +222,7 @@ export function makeGrassMaterial(biome, opts = {}) {
         uniform float uFadeStart;
         uniform float uFadeEnd;
         uniform float uHeightMul;
+        uniform vec3 uBladeProfile;
         #define MAX_PUSHERS ${MAX_PUSHERS}
         uniform int  uPusherCount;
         uniform vec4 uPushers[MAX_PUSHERS];
@@ -235,6 +238,14 @@ export function makeGrassMaterial(biome, opts = {}) {
       "#include <begin_vertex>",
       `#include <begin_vertex>
         {
+          float tip = aTipFactor;
+          if (aTipFactor == 0.0) {
+            transformed.xz *= uBladeProfile.x;
+          } else if (aTipFactor == 0.5) {
+            tip = uBladeProfile.z;
+            transformed.y *= 2.0 * tip;
+            transformed.xz *= uBladeProfile.y;
+          }
           #ifdef USE_INSTANCING
             vec4 wp4 = modelMatrix * (instanceMatrix * vec4(transformed, 1.0));
             // World-space images of mesh-local X and Z axes (instanceMatrix
@@ -259,14 +270,14 @@ export function makeGrassMaterial(biome, opts = {}) {
             float a = gNoise(worldXZ * uWindScale - windFlow);
             float b = gNoise(worldXZ * uWindScale * 2.3 - windFlow * 1.7);
             float gust = 0.7 * a + 0.3 * b;
-            vTipFactor = aTipFactor * (1.0 + (gust - 0.5) * 0.34 * min(uWindStrength, 1.0));
+            vTipFactor = tip * (1.0 + (gust - 0.5) * 0.34 * min(uWindStrength, 1.0));
             float swirl = (gust - 0.5) * 0.6;
             float cs = cos(swirl), sn = sin(swirl);
             vec2 bendDir = vec2(
               uWindDir.x * cs - uWindDir.y * sn,
               uWindDir.x * sn + uWindDir.y * cs
             );
-            float amp = aTipFactor * aTipFactor
+            float amp = tip * tip
                       * uWindStrength
                       * gust
                       * (0.75 + 0.5 * aWindSeed);
@@ -297,7 +308,7 @@ export function makeGrassMaterial(biome, opts = {}) {
                 float ft = 1.0 - pdl / pr;
                 float pushFalloff = ft * ft;
                 float pushCore = smoothstep(0.35, 0.85, ft);
-                float pushBladeWeight = mix(aTipFactor * aTipFactor, aTipFactor * (0.45 + 0.55 * aTipFactor), pushCore);
+                float pushBladeWeight = mix(tip * tip, tip * (0.45 + 0.55 * tip), pushCore);
                 float pushAmp = pushBladeWeight * pushFalloff * push.w;
                 vec2 pushWorld = pdir * pushAmp * mix(1.0, 1.15, pushCore);
                 float pushFlatten = pushFalloff * pushCore * 0.65;
@@ -369,6 +380,40 @@ function pointInExcludedCapsule(x, z, c) {
 }
 
 /**
+ * Keep the projected area of the unbent blade constant as the bend row
+ * rises to meet the tip. Only the root triangle on each plane survives.
+ * @param {THREE.InstancedMesh} mesh
+ * @param {object} uniforms
+ */
+function setUpGrassDetail(mesh, uniforms) {
+  const blade = mesh.geometry;
+  // The two surviving triangles must be contiguous for a single draw.
+  blade.index.array.set([0, 1, 2, 5, 6, 7, 2, 1, 3, 2, 3, 4, 7, 6, 8, 7, 8, 9]);
+  blade.setDrawRange(0, blade.index.count);
+  const viewport = new THREE.Vector4();
+  mesh.onBeforeRender = (renderer, _scene, camera) => {
+    // Portal previews have ground-level cameras and no orbit focus.
+    if (state.grass?.mesh !== mesh) return;
+    const { x, y: z } = uniforms.uCameraXZ.value;
+    const view = camera.matrixWorldInverse.elements;
+    const y = mesh.matrixWorld.elements[13];
+    const depth = camera.isOrthographicCamera ? 1 : Math.max(0.001,
+      -(view[2] * x + view[6] * y + view[10] * z + view[14]));
+    const pixelsPerUnit = renderer.getCurrentViewport(viewport).height
+      * camera.projectionMatrix.elements[5] * 0.5 / depth;
+    const rootPixels = 0.1 * mesh.matrixWorld.getMaxScaleOnAxis() * pixelsPerUnit;
+    const collapse = 1 - THREE.MathUtils.smoothstep(rootPixels, 2.5, 5);
+    const baseScale = 1 + 0.3 * collapse;
+    const rowHeight = 0.5 + 0.5 * collapse;
+    // In root-width units, twice the normalized area is
+    // baseScale * rowHeight + 0.8 * rowScale = 1.3.
+    const rowScale = (1.3 - baseScale * rowHeight) / 0.8;
+    uniforms.uBladeProfile.value.set(baseScale, rowScale, rowHeight);
+    blade.setDrawRange(0, collapse === 1 ? 6 : blade.index.count);
+  };
+}
+
+/**
  * Build the per-biome instanced grass field. Over-allocates slots up to
  * `MAX_DENSITY_MULTIPLIER × biome stock` so the live density slider can raise
  * `mesh.count` past 100% without a regen (see "Live grass density" in
@@ -418,6 +463,7 @@ export function makeGrassField(
   mesh.receiveShadow = true;
   mesh.castShadow = false;
   mesh.frustumCulled = false;
+  setUpGrassDetail(mesh, uniforms);
 
   // Density and clump noise — two independent fields, both seeded by the
   // monkey-patched Math.random inside generateWorld so the patchwork is
