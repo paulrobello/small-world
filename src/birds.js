@@ -16,22 +16,47 @@ import { integrateVelocity, capVelocitySpeed, orientToVelocity } from "./fauna/s
 export function makeBird(color) {
   const group = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({
-    color,
+    vertexColors: true,
     flatShading: true,
     roughness: 0.6,
     side: THREE.DoubleSide,
   });
 
-  // body — elongated along Z; lookAt() makes -Z the forward direction
+  // Object3D.lookAt faces +Z. Warm the breast while keeping the back and
+  // flight feathers in the flock's palette.
+  const plumage = new THREE.Color(color);
+  const breast = plumage.clone().lerp(new THREE.Color(0xffe4bb), 0.36);
   const bodyGeo = jitterGeo(new THREE.IcosahedronGeometry(0.1, 0), 0.015);
   bodyGeo.scale(0.85, 0.78, 2.0);
+  const pos = bodyGeo.attributes.position;
+  const colors = new THREE.BufferAttribute(new Float32Array(pos.count * 3), 3);
+  const tint = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const bib = THREE.MathUtils.smoothstep(pos.getZ(i) * 0.4 - pos.getY(i), 0.01, 0.10);
+    tint.copy(plumage).lerp(breast, bib);
+    colors.setXYZ(i, tint.r, tint.g, tint.b);
+  }
+  bodyGeo.setAttribute("color", colors);
   const body = new THREE.Mesh(bodyGeo, mat);
   body.castShadow = true;
   group.add(body);
 
-  // shared wing geometry — flat ellipsoid centred at origin
-  const wingGeo = new THREE.IcosahedronGeometry(0.12, 0);
-  wingGeo.scale(2.2, 0.06, 1.2);
+  // A cambered fan with a swept tip and three scalloped flight feathers.
+  const wingGeo = new THREE.BufferGeometry();
+  wingGeo.setAttribute("position", new THREE.Float32BufferAttribute([
+    0.17, 0.044, 0.01,
+    0.00, 0.00, 0.08,  0.15, 0.025, 0.10,  0.30, 0.018, 0.058,
+    0.42, -0.02, -0.05,  0.30, 0.0, -0.042,  0.34, -0.014, -0.108,
+    0.22, 0.0, -0.076,  0.23, -0.01, -0.131,  0.0, 0.0, -0.075,
+  ], 3));
+  const tip = plumage.clone().multiplyScalar(0.52);
+  const shoulder = plumage.clone().lerp(breast, 0.19);
+  const paint = [shoulder, plumage, shoulder, shoulder, tip, plumage, tip, plumage, tip, plumage];
+  wingGeo.setAttribute("color", new THREE.Float32BufferAttribute(paint.flatMap((c) => c.toArray()), 3));
+  const indices = [];
+  for (let i = 1; i <= 9; i++) indices.push(0, i, i === 9 ? 1 : i + 1);
+  wingGeo.setIndex(indices);
+  wingGeo.computeVertexNormals();
 
   const wings = [];
   for (const side of [-1, 1]) {
@@ -40,7 +65,7 @@ export function makeBird(color) {
     group.add(pivot);
 
     const w = new THREE.Mesh(wingGeo, mat);
-    w.position.x = side * 0.16;
+    w.scale.x = side;
     w.castShadow = true;
     pivot.add(w);
     wings.push(pivot);
@@ -131,9 +156,8 @@ const _flockTarget = new THREE.Vector3();
  * no `.group`, this walks `flock.birds` directly rather than a parented group.
  * @param {ReturnType<typeof makeFlock>} flock - a flock returned by `makeFlock`, mutated in place.
  * @param {number} dt - elapsed time in seconds since the last call.
- * @param {number} t - total elapsed simulation time in seconds (drives wing-flap phase).
  */
-export function stepFlock(flock, dt, t) {
+export function stepFlock(flock, dt) {
   flock.waypointTimer -= dt;
   if (flock.waypointTimer <= 0) {
     flock.waypoint.set(
@@ -239,7 +263,9 @@ export function stepFlock(flock, dt, t) {
 
     // flap — left/right wings mirrored
     const flapRate = b.flapSpeed + sp * 1.5;
-    const flap = Math.sin(t * flapRate + b.flapPhase);
+    // Multiplying absolute time by changing speed causes sudden phase jumps.
+    b.flapPhase = (b.flapPhase + dt * flapRate) % (Math.PI * 2);
+    const flap = Math.sin(b.flapPhase);
     b.wings[0].rotation.z = -flap * 0.85 + 0.15;
     b.wings[1].rotation.z =  flap * 0.85 - 0.15;
   }

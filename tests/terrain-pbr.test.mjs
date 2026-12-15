@@ -38,6 +38,18 @@ assert(golden, 'golden steppe biome should exist.');
 const heightFn = () => 0;
 
 const terrainMesh = makeTerrain(golden, heightFn);
+const { geometry } = terrainMesh;
+const { widthSegments, heightSegments } = geometry.parameters;
+assert(geometry.index.count < widthSegments * heightSegments * 6 * 0.8,
+  'The round island should omit at least 20% of the full grid triangles.');
+const rim = state.currentLayout.centers[0].radius;
+const referenced = new Set(geometry.index.array);
+const positions = geometry.attributes.position;
+for (let i = 0; i < positions.count; i++) {
+  if (Math.hypot(positions.getX(i), positions.getZ(i)) <= rim) {
+    assert(referenced.has(i), 'Every on-island terrain vertex must remain connected.');
+  }
+}
 assert.equal(
   terrainMesh.material.type,
   'MeshPhysicalMaterial',

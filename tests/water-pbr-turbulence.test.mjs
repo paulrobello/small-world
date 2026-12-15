@@ -4,6 +4,7 @@
 // (perturbing the lit normal and roughness), with stepWater advancing the
 // time uniform each frame.
 import { strict as assert } from "node:assert";
+import { ShaderLib } from "three";
 
 globalThis.__APP_VERSION__ = "test";
 globalThis.window = { innerWidth: 800, innerHeight: 600, location: { search: "" } };
@@ -21,28 +22,20 @@ assert(turbulenceUniforms, "Water shader turbulence uniforms should be stored on
 assert.equal(turbulenceUniforms.uWaterTurbulenceTime.value, 0, "Turbulence time should start at 0.");
 assert.equal(turbulenceUniforms.uWaterTurbulenceStrength.value, 1.0, "Turbulence strength should default to 1.0.");
 
+const position = water.geometry.attributes.position;
+const version = position.version;
 stepWater(water, 0.1, 12.5);
+assert.equal(position.version, version, "Animating waves must not upload the position buffer.");
+assert(water.geometry.index.count < 48 * 48 * 6, "Off-island water cells should be culled.");
 assert.equal(
   turbulenceUniforms.uWaterTurbulenceTime.value,
   12.5,
   "stepWater should advance the PBR turbulence time uniform each frame.",
 );
 
-// Exercise the actual onBeforeCompile patch against a minimal fake shader
-// object, rather than regexing the GLSL template strings, so the test
-// verifies real wiring instead of literal source text.
 const fakeShader = {
+  ...ShaderLib.physical,
   uniforms: {},
-  vertexShader: [
-    "#include <common>",
-    "#include <worldpos_vertex>",
-  ].join("\n"),
-  fragmentShader: [
-    "#include <common>",
-    "#include <normal_fragment_begin>",
-    "#include <roughnessmap_fragment>",
-    "#include <opaque_fragment>",
-  ].join("\n"),
 };
 
 water.material.onBeforeCompile(fakeShader);
@@ -62,8 +55,18 @@ assert(
   "Vertex shader should derive turbulence from a world-space varying.",
 );
 assert(
-  fakeShader.fragmentShader.includes("float waterTurbulence(vec2 p)"),
-  "Fragment shader should define a turbulence function.",
+  fakeShader.vertexShader.includes("transformed.y += 0.05 * sin(uWaterTurbulenceTime"),
+  "The vertex shader should animate wave height using the simulation clock.",
+);
+assert(
+  fakeShader.vertexShader.includes("vWaterProjection = gl_Position.xyw") &&
+  fakeShader.fragmentShader.includes("vWaterProjection.xy / vWaterProjection.z"),
+  "Projection must divide after clipping, independently of canvas resolution and pixel ratio.",
+);
+assert(
+  fakeShader.fragmentShader.includes("vec2 waterSlope = waterTurbulenceSlope(") &&
+  fakeShader.fragmentShader.indexOf("vec2 waterSlope =") < fakeShader.fragmentShader.indexOf("vec3 waterWorldNormal ="),
+  "Roughness and lighting must share the analytic slope before the normal patch uses it.",
 );
 assert(
   fakeShader.fragmentShader.includes("waterWorldNormal = normalize(waterWorldNormal"),

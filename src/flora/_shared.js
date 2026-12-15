@@ -203,7 +203,7 @@ export function applyLeafPlateWind(material, strength = 0.16) {
             vec3 leafOrigin = vec3(modelMatrix[3].x, modelMatrix[3].y, modelMatrix[3].z);
           #endif
           float phase = leafOrigin.x * 2.1 + leafOrigin.z * 1.6 + leafOrigin.y * 0.7;
-          float tipFlex = smoothstep(-0.04, -0.42, position.y);
+          float tipFlex = smoothstep(0.04, 0.42, -position.y);
           float gust = sin(uTime * 1.15 + phase) * 0.65 + sin(uTime * 2.05 + phase * 1.37) * 0.35;
           float flutter = sin(uTime * 3.2 + phase * 1.9 + position.x * 8.0) * 0.45;
           float wind = uLeafPlateWind * uFoliageWind * tipFlex;
@@ -256,7 +256,7 @@ export function applyLeafPlateGradient(
       .replace(
         "#include <begin_vertex>",
         `#include <begin_vertex>
-        vLeafPlateGradient = smoothstep(-0.42, 0.0, position.y);
+        vLeafPlateGradient = smoothstep(0.0, 0.42, -position.y);
         vLeafPlateVein = 1.0 - smoothstep(0.0, 0.035, abs(position.x));
         vLeafPlateSide = smoothstep(-0.16, 0.16, position.x);
         vLeafPlateUv = vec2(clamp(position.x / 0.34 + 0.5, 0.0, 1.0), clamp(-position.y / 0.42, 0.0, 1.0));`
@@ -297,7 +297,7 @@ export function applyLeafPlateGradient(
       .replace(
         "#include <roughnessmap_fragment>",
         `#include <roughnessmap_fragment>
-        roughnessFactor = clamp(roughnessFactor - uLeafRibHighlight * leafRibMask(vLeafPlateUv) * 0.26, 0.16, 1.0);`
+        roughnessFactor = clamp(roughnessFactor - uLeafRibHighlight * leafRibs * 0.26, 0.16, 1.0);`
       );
   };
   material.needsUpdate = true;

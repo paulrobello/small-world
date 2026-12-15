@@ -5,7 +5,7 @@ import { pickGroundPoint, nearestCenter } from "../terrain.js";
 import { emitGroundMark } from "../environment.js";
 import { applyShellFur } from "../fur.js";
 import { buildCatalogSubject } from "../catalog.js";
-import { WATER_AVOID_Y, avoidObstacles, sampleSlopes, addAntennae, wrapAngle } from "./shared.js";
+import { WATER_AVOID_Y, avoidObstacles, sampleSlopes, addAntennae, makePupilMaterial, wrapAngle } from "./shared.js";
 import { makePool } from "../pool.js";
 
 // QA-L05: eye/pupil materials + geometries are identical across every
@@ -327,10 +327,7 @@ export function makeCaterpillar(biome, opts = {}) {
     color: 0xfafaf2,
     roughness: 0.15,
   }));
-  const pupilMat = pooled("pupil.mat", () => new THREE.MeshStandardMaterial({
-    color: 0x0a0a0a,
-    roughness: 0.05,
-  }));
+  const pupilMat = pooled("pupil.mat", makePupilMaterial);
   const eyeGeo = pooled("eye.geo", () => new THREE.SphereGeometry(0.09, 10, 8));
   const pupilGeo = pooled("pupil.geo", () => new THREE.SphereGeometry(0.04, 8, 8));
   // Eye depth follows segRadius so the eye sits inside the head sphere

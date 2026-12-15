@@ -73,6 +73,21 @@ assert.equal(leafBatch.material.normalScale.x, 0.72, 'leafballtree leaf PBR norm
 // resolution, and centerRibLift/secondaryRibLift should visibly displace
 // vertices along the leaf's local z-axis so ribs read beyond the texture.
 const leafGeo = leafBatch.geometry;
+const outlineBatch = tree.children.find((c) => c.isInstancedMesh && c.renderOrder === -1);
+assert.equal(outlineBatch.count, leafBatch.count, 'outline and fill should cover the same leaves');
+assert.deepEqual(outlineBatch.instanceMatrix.array, leafBatch.instanceMatrix.array);
+assert.equal(outlineBatch.geometry.index.count, leafGeo.index.count / 4, 'the outline should omit the interior rib grid');
+assert.equal(leafBatch.instanceColor.count, leafBatch.count);
+assert.ok(new Set(leafBatch.instanceColor.array.filter((_, i) => i % 3 === 0)).size > 1,
+  'leaves in a single canopy band should vary in tone');
+const edge = outlineBatch.geometry.attributes.position;
+for (let row = 0; row <= 14; row++) {
+  for (const side of [0, 1]) {
+    const outer = edge.getX(row * 3 + side * 2);
+    const inner = leafGeo.attributes.position.getX(row * 9 + side * 8);
+    assert.ok(Math.abs(outer / inner - 1.075) < 1e-5, 'outline must follow the full curved leaf contour');
+  }
+}
 assert.equal(
   leafGeo.attributes.position.count,
   15 * 9,

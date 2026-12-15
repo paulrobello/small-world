@@ -93,7 +93,9 @@ function countScene(scene) {
     if (object.isInstancedMesh) counts.instancedMeshes += 1;
     if (object.isPoints) counts.points += 1;
     if (object.isLight) counts.lights += 1;
-    if (object.userData?.furShell) counts.furShells += 1;
+    if (object.userData?.isFurShell) {
+      counts.furShells += object.isInstancedMesh ? object.count : 1;
+    }
 
     if (object.castShadow) {
       counts.shadowCasters += 1;

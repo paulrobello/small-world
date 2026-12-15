@@ -23,45 +23,57 @@ import {
  * @returns {THREE.Mesh}
  */
 export function makeSkyDome(biome) {
-  // Big enough to sit behind the parallax mountains (radius 200) and well
-  // outside the camera maxDistance (72).
-  const geo = new THREE.SphereGeometry(380, 32, 20);
-  const zenith = new THREE.Color(biome.sky).offsetHSL(0, 0.04, -0.06);
-  const horizon = new THREE.Color(biome.fog).offsetHSL(0, 0.02, 0.04);
+  const geo = new THREE.SphereGeometry(380, 16, 10);
+  const zenith = new THREE.Color(biome.sky).multiplyScalar(0.72);
+  const horizon = new THREE.Color(biome.fog);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
-    depthTest: false,
+    depthTest: true,
     fog: false,
     uniforms: {
       uZenith: { value: zenith },
       uHorizon: { value: horizon },
-      // shapes the gradient — higher = horizon stays low, lower = horizon
-      // color bleeds up the sky. 1.6 reads as a soft painterly transition.
-      uExp: { value: 1.6 },
+      uSunDir: { value: new THREE.Vector3(10, 16, 8).normalize() },
+      uSunTint: { value: new THREE.Color(biome.sun) },
     },
     vertexShader: `
       varying vec3 vDir;
       void main() {
-        vDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vDir = (modelMatrix * vec4(position, 1.0)).xyz - cameraPosition;
+        vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        // The portal and the scaled world can both have a far plane inside the dome.
+        gl_Position = clip.xyww;
       }
     `,
     fragmentShader: `
       uniform vec3 uZenith;
       uniform vec3 uHorizon;
-      uniform float uExp;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunTint;
       varying vec3 vDir;
       void main() {
-        float t = clamp(vDir.y + 0.05, 0.0, 1.0);
-        t = pow(t, uExp);
-        gl_FragColor = vec4(mix(uHorizon, uZenith, t), 1.0);
+        vec3 dir = normalize(vDir);
+        float high = smoothstep(-0.08, 0.84, dir.y);
+        float low = 1.0 - smoothstep(-0.65, 0.0, dir.y);
+        vec3 sky = mix(uHorizon, uZenith, high);
+        sky = mix(sky, uZenith * vec3(0.58, 0.67, 0.8), low);
+
+        float facing = max(0.0, dot(dir, uSunDir));
+        float halo = facing * facing;
+        halo *= halo;
+        halo *= halo;
+        float core = smoothstep(0.99912, 0.99936, facing);
+        sky += uSunTint * (0.16 * halo + 0.27 * pow(halo, 10.0) + 1.35 * core);
+        gl_FragColor = vec4(sky, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
   const dome = new THREE.Mesh(geo, mat);
-  // draw first, behind everything; never frustum-cull a 760-diameter sphere
-  dome.renderOrder = -100;
+  // Opaque foreground depths reject hidden sky pixels before shading.
+  dome.renderOrder = 100;
   dome.frustumCulled = false;
   return dome;
 }
@@ -75,8 +87,11 @@ export function makeSkyDome(biome) {
 function makeWobbledRing(radius, height, peakAmp, peakDetail, segs) {
   const geo = new THREE.CylinderGeometry(radius, radius, height, segs, 4, true);
   const pos = geo.attributes.position;
+  const colors = new THREE.BufferAttribute(new Float32Array(pos.count * 4), 4);
   for (let i = 0; i < pos.count; i++) {
     const y = pos.getY(i);
+    const opacity = THREE.MathUtils.smoothstep(y / height, -0.45, 0.46);
+    colors.setXYZW(i, 1, 1, 1, opacity);
     if (y > 0) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
@@ -91,7 +106,7 @@ function makeWobbledRing(radius, height, peakAmp, peakDetail, segs) {
       pos.setY(i, y + lift);
     }
   }
-  geo.computeVertexNormals();
+  geo.setAttribute("color", colors);
   return geo;
 }
 
@@ -115,9 +130,10 @@ export function makeMountainBackdrop(biome) {
     { f1: 5, f2: 11, p2: 1.7, f3: 3, p3: 0.4 },
     96
   );
-  const farTint = fogC.clone().lerp(skyC, 0.75);
+  const farTint = fogC.clone().lerp(skyC, 0.35).multiplyScalar(0.78);
   const farMat = new THREE.MeshBasicMaterial({
     color: farTint,
+    vertexColors: true,
     side: THREE.BackSide,
     fog: false, // we want them to read past the world's fog band
     transparent: true,
@@ -137,11 +153,12 @@ export function makeMountainBackdrop(biome) {
     { f1: 7, f2: 13, p2: 1.2, f3: 4, p3: 1.9 },
     96
   );
-  const nearTint = fogC.clone().lerp(skyC, 0.4);
+  const nearTint = fogC.clone().lerp(skyC, 0.18).multiplyScalar(0.54);
   const nearMat = new THREE.MeshBasicMaterial({
     color: nearTint,
+    vertexColors: true,
     side: THREE.BackSide,
-    fog: true, // fog hides the base, leaving only the peaks
+    fog: false, // vertex alpha dissolves the base even under dense scene fog
     transparent: true,
     opacity: 0.85,
     depthWrite: false,
@@ -362,7 +379,7 @@ export function makeStarfield() {
   const mat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
-    depthTest: false,
+    depthTest: true,
     fog: false,
     uniforms: {
       uAlpha: { value: 0 },
@@ -374,6 +391,7 @@ export function makeStarfield() {
       void main() {
         vBright = aBright;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_Position.z = gl_Position.w;
         gl_PointSize = 1.0 + aBright * 1.6;
       }
     `,
@@ -385,7 +403,7 @@ export function makeStarfield() {
         // soft circular point
         vec2 c = gl_PointCoord - 0.5;
         float d = length(c);
-        float a = smoothstep(0.5, 0.0, d);
+        float a = 1.0 - smoothstep(0.0, 0.5, d);
         // subtle twinkle — phase from brightness so neighbors don't sync
         float twinkle = 0.7 + 0.3 * sin(uTime * 2.3 + vBright * 18.0);
         gl_FragColor = vec4(vec3(1.0, 0.96, 0.9) * vBright * twinkle, a * uAlpha);
@@ -468,8 +486,8 @@ export function makeAurora(biome) {
 
         void main() {
           // Feather all plane edges so the curtain dissolves into the sky.
-          float edgeFade = smoothstep(0.0, 0.18, vUv.x) * smoothstep(1.0, 0.82, vUv.x);
-          float vfade = smoothstep(0.02, 0.34, vUv.y) * smoothstep(1.0, 0.68, vUv.y);
+          float edgeFade = smoothstep(0.0, 0.18, vUv.x) * (1.0 - smoothstep(0.82, 1.0, vUv.x));
+          float vfade = smoothstep(0.02, 0.34, vUv.y) * (1.0 - smoothstep(0.68, 1.0, vUv.y));
 
           float n = valueNoise(vec2(vUv.x * 7.0 + uTime * 0.05, vUv.y * 4.0 + uSeed));
           float fine = valueNoise(vec2(vUv.x * 18.0 - uTime * 0.09, vUv.y * 9.0 + uSeed * 2.0));
@@ -963,16 +981,20 @@ export function updateSkyColors(skyDome, mountains, dayNight, dayFactor, nightAm
     const u = skyDome.material.uniforms;
     // Zenith follows the biome's sky color (day → dusk → night)
     blendDuskDayNight(u.uZenith.value, dayNight.sky, dayNight.duskSky, dayNight.nightSky, dayFactor);
-    // ...darkened a touch toward the horizon shade so we never go pure black
-    u.uZenith.value.offsetHSL(0, 0.02, -0.04);
-    // Horizon follows the fog color
+    u.uZenith.value.multiplyScalar(0.72);
     blendDuskDayNight(u.uHorizon.value, dayNight.fog, dayNight.duskFog, dayNight.nightFog, dayFactor);
+    if (state.sunLight) {
+      u.uSunDir.value.copy(state.sunLight.position).normalize();
+      u.uSunTint.value.copy(state.sunLight.color).multiplyScalar(0.05 + 0.95 * dayFactor);
+    }
   }
   if (mountains) {
     const ud = mountains.userData;
-    // Far ring nudges toward sky color during day, fog at night
-    ud.farMat.color.copy(ud.farBase).lerp(dayNight.nightFog, nightAmt * 0.6);
-    ud.nearMat.color.copy(ud.nearBase).lerp(dayNight.nightFog, nightAmt * 0.55);
+    blendDuskDayNight(ud.farMat.color, ud.farBase, dayNight.duskFog, dayNight.nightFog, dayFactor);
+    blendDuskDayNight(ud.nearMat.color, ud.nearBase, dayNight.duskFog, dayNight.nightFog, dayFactor);
+    const dusk = 1 - Math.abs(2 * nightAmt - 1);
+    ud.farMat.color.multiplyScalar(1 - 0.22 * dusk - 0.12 * nightAmt);
+    ud.nearMat.color.multiplyScalar(1 - 0.47 * dusk - 0.38 * nightAmt);
   }
 }
 

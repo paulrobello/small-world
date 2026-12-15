@@ -36,7 +36,7 @@ A fairy ring in the verdant grove:
 - **Field Guide catalog** — biome-specific fauna and flora checklist that unlocks from photo-mode reticle captures. Thumbnails persist locally in the browser, duplicate photos ask whether to keep or replace the saved shot, and empty slots can jump to their biome with the current seed.
 - **Inspect mode** (`?inspect=1`) — a neutral studio backdrop for examining a single creature or flora variant. Cycle biome/variant with keyboard, pause and frame-step animation, copy the URL to share an exact recreation.
 - **Interactive UI** — follow-a-creature camera, bookmarks, biome filter, shareable seed links, fly camera controls, wind and grass density controls, FX toggles, auto-regenerate timer, and per-biome music track selection.
-- **Mobile-friendly** — touch gestures plus tiered rendering: a mid-tier profile (`?midfx=1`) trims the heavier depth effects while keeping bloom, and a low-FX mode (`?lowfx=1`) drops fur, post-FX, and particle counts on lower-end devices.
+- **Mobile-friendly** — touch gestures plus tiered rendering: a mid-tier profile (`?midfx=1`) trims the heavier depth effects while keeping bloom, and a low-FX mode (`?lowfx=1`) halves the default fur layers, disables post-processing and reduces particle counts on lower-end devices.
 
 ## Controls
 
@@ -126,7 +126,7 @@ Run `make dev-stop` first; it kills whatever is bound to port 2001 (including a 
 Music streams from `https://static.pardev.net/small-world/music/`, a separate host from the app itself — check that the host is reachable and not blocked. Browsers also require a user gesture (a click) before they'll allow audio playback; the app resumes music on the first click if it was blocked at page load.
 
 **The app is slow or stutters on a low-end device or older phone.**
-Append `?lowfx=1` to the URL to force the low-FX profile (drops fur, post-FX, and particle counts), or `?midfx=1` for the mid-tier profile (trims heavier depth effects while keeping bloom). Both are auto-detected on weak hardware; the query param lets you force one on for testing regardless of the device.
+Append `?lowfx=1` to the URL to force the low-FX profile (halves the default fur layers, disables post-processing and reduces particle counts), or `?midfx=1` for the mid-tier profile (trims heavier depth effects while keeping bloom). Both are auto-detected on weak hardware; the query param lets you force one on for testing regardless of the device.
 
 ## Stack
 

@@ -1,64 +1,81 @@
-// Protected invariant: InputPass (the composer's entry point) reads
-// directly from whatever source texture it's given via setSourceTexture —
-// there is no intermediate soft-particle colorRT copy in the pipeline.
-// initPostFX itself needs a real WebGL renderer to construct its
-// EffectComposer/render-target chain, which isn't available under plain
-// node, so the depth-pre-pass wiring and pass ordering (an explicitly
-// allowed QA-009 "postfx passes" exception) stay source-text checks.
+// Drive Three's real pass chain with a recording renderer. No GPU is needed
+// to check the source/target bindings, pass counts, or runtime toggles.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import * as THREE from 'three';
 
 globalThis.__APP_VERSION__ = 'test';
+globalThis.window = { innerWidth: 1280, innerHeight: 800, location: { search: '' } };
 
-const { InputPass } = await import('../src/postfx.js');
-
-const sourceA = {};
-const sourceB = {};
-const pass = new InputPass(sourceA);
-pass.setSourceTexture(sourceB);
-
-const renderCalls = [];
-const fakeRenderer = {
-  setRenderTarget: (rt) => renderCalls.push(['setRenderTarget', rt]),
-  render: (scene, cam) => renderCalls.push(['render', scene, cam]),
+const { initPostFX } = await import('../src/postfx.js');
+const { state } = await import('../src/state.js');
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x664433, 0.01);
+const camera = new THREE.PerspectiveCamera(38, 1.6, 0.03, 400);
+const draws = [];
+let target = null;
+const renderer = {
+  toneMappingExposure: 1.05,
+  getPixelRatio: () => 1,
+  getSize: (size) => size.set(window.innerWidth, window.innerHeight),
+  getClearColor: (color) => color.set(0),
+  getClearAlpha: () => 1,
+  setClearColor() {},
+  getRenderTarget: () => target,
+  setRenderTarget: (rt) => { target = rt; },
+  clear() {},
+  render: (object) => {
+    const uniforms = object.material?.uniforms;
+    for (const uniform of Object.values(uniforms ?? {})) {
+      if (!uniform.value?.isTexture || !target) continue;
+      assert.notEqual(uniform.value, target.texture, 'A pass cannot sample its own color target');
+      assert.notEqual(uniform.value, target.depthTexture, 'A pass cannot sample its own depth target');
+    }
+    draws.push({ object, target, uniforms });
+  },
 };
-const fakeWriteBuffer = {};
-pass.render(fakeRenderer, fakeWriteBuffer);
+const fx = initPostFX(renderer, scene, camera);
+fx.render(scene, camera);
+const prepass = draws[0].target;
+assert.equal(prepass.depthTexture, state.depthTexture);
+assert.equal(draws[1].object, scene);
+assert.equal(draws[1].target.depthTexture, prepass.depthTexture, 'Bloom must respect foreground depth');
+const composite = draws.at(-2);
+assert.equal(composite.uniforms.tScene.value, prepass.texture);
+assert.equal(composite.uniforms.tDepth.value, prepass.depthTexture);
+assert.equal(composite.uniforms.tBloom.value, draws.at(-3).target.texture);
+assert.equal(draws.at(-1).uniforms.tDiffuse.value, composite.target.texture);
+assert.equal(draws.at(-1).target, null);
+assert.equal(fx.composer.passes.filter(p => p.enabled).length, 2, 'Only composite and display should run');
+const shader = composite.object.material.fragmentShader;
+const occlusion = shader.indexOf('occ * uAoStrength');
+assert.ok(occlusion >= 0 && shader.indexOf('base.rgb += texture2D(tBloom') > occlusion,
+  'The glow must blend over the depth effects');
 
-assert.equal(
-  pass.uniforms.tDiffuse.value,
-  sourceB,
-  'InputPass should render directly from the texture set via setSourceTexture (no intermediate colorRT copy).'
-);
-assert.deepEqual(
-  renderCalls[0],
-  ['setRenderTarget', fakeWriteBuffer],
-  'InputPass should write into the composer write buffer directly.'
-);
+draws.length = 0;
+fx.setBloom(false); // Biome opt-out leaves the global preference intact.
+assert.equal(state.userSettings.bloom, true);
+assert.equal(fx.depthFXPass.uniforms.tBloom.value, null, 'Release the mip before a resize disposes it');
+scene.fog.color.set(0x0a1418);
+renderer.toneMappingExposure = 2.6;
+fx.render(scene, camera);
+assert.equal(draws.length, 3, 'Bloom opt-out must skip the capture and entire mip chain');
+assert.ok(draws[1].uniforms.uFogColor.value.equals(scene.fog.color), 'Fog should follow dusk and night');
+assert.equal(draws[2].uniforms.uExposure.value, renderer.toneMappingExposure);
 
-const postfxSource = readFileSync(new URL('../src/postfx.js', import.meta.url), 'utf8');
-
-assert(
-  !postfxSource.includes('const colorRT = new THREE.WebGLRenderTarget')
-    && !postfxSource.includes('particleDepthUniform')
-    && !postfxSource.includes('particleSoftUniform'),
-  'Post-FX should not keep the removed soft-particle feedback-loop workaround.'
-);
-
-assert(
-  postfxSource.includes('renderer.setRenderTarget(depthRT);')
-    && postfxSource.includes('renderer.render(s, cam);')
-    && postfxSource.includes('inputPass.setSourceTexture(depthRT.texture);'),
-  'The depth pre-pass render should feed the composer directly after soft-particle removal.'
-);
-
-const inputAdd = postfxSource.indexOf('composer.addPass(inputPass)');
-const depthFXAdd = postfxSource.indexOf('composer.addPass(depthFXPass)');
-const bloomAdd = postfxSource.indexOf('composer.addPass(bloomCompositePass)');
-
-assert(
-  inputAdd >= 0
-    && depthFXAdd > inputAdd
-    && bloomAdd > depthFXAdd,
-  'Depth outlines/AO/fog should be composited before bloom so bloom can soften bright edges instead of outlines drawing over the halo.'
-);
+fx.setOutline(false);
+fx.setAo(false);
+fx.setDepthFog(false);
+assert.equal(fx.isActive(), false);
+fx.setTiltShift(true);
+fx.onResize(640, 480);
+draws.length = 0;
+fx.render(scene, camera);
+assert.equal(draws.length, 3);
+assert.equal(draws[1].uniforms.tDiffuse.value, prepass.texture, 'Tilt alone reads the scene directly');
+fx.setUnderwaterTint(new THREE.Color(0x2299cc), 0.2);
+draws.length = 0;
+fx.render(scene, camera);
+assert.equal(draws.length, 4);
+assert.equal(draws[2].uniforms.tDiffuse.value, draws[1].target.texture, 'Tilt must pick up the tint');
+fx.dispose();
+assert.equal(state.depthTexture, null);

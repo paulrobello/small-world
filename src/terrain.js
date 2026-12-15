@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { state, ISLAND_SIZE_BASE, ISLAND_RADIUS_BASE } from "./state.js";
 import { makeTerrainPBRMaterial } from "./pbr.js";
+import { WATER_SURFACE_Y } from "./world-constants.js";
 
 // Terrain height function — one or more shaped islands with smoothstep falloff
 
@@ -288,6 +289,30 @@ function makeTerrainDepthMaterial(center) {
 }
 
 /**
+ * Keep a one-cell margin for the exact fragment clip and rim normals.
+ * Only compact indices: the full vertex grid drives seeded terrain colours.
+ * @param {THREE.PlaneGeometry} geo - square XZ grid, equal segment counts
+ * @param {object|null} center - island clip bounds
+ */
+export function trimIslandGrid(geo, center) {
+  if (!center || center.shape?.kind === "oblong") return;
+  const { width, widthSegments } = geo.parameters;
+  const radius = (center.visualRadius ?? center.radius) + Math.SQRT2 * width / widthSegments;
+  const positions = geo.attributes.position;
+  const indices = geo.index.array;
+  let kept = 0;
+  // PlaneGeometry stores each grid cell as two consecutive triangles.
+  for (let i = 0; i < indices.length; i += 6) {
+    const dx = positions.getX(indices[i]) - center.cx;
+    const dz = positions.getZ(indices[i]) - center.cz;
+    if (dx * dx + dz * dz > radius * radius) continue;
+    if (kept !== i) indices.copyWithin(kept, i, i + 6);
+    kept += 6;
+  }
+  geo.setIndex(new THREE.BufferAttribute(indices.subarray(0, kept), 1));
+}
+
+/**
  * Build the vertex-colored terrain mesh: bakes `heightFn` into a
  * `PlaneGeometry`, height/slope-bands the vertex colors from the biome
  * palette, applies terrain clipping to the island shape, and (when a clip
@@ -317,6 +342,7 @@ export function makeTerrain(biome, heightFn, worldState = state) {
   const cliffCol = new THREE.Color(biome.cliff);
   const cloudlike = !!biome.cloudlike;
   const cloudGlow = new THREE.Color(0xffffff);
+  const water = biome.water ? new THREE.Color(biome.water) : null;
 
   // first pass — set heights
   for (let i = 0; i < pos.count; i++) {
@@ -351,8 +377,17 @@ export function makeTerrain(biome, heightFn, worldState = state) {
       tmp.lerp(cloudGlow, 0.28 + puff * 0.2);
       tmp.lerp(cliffCol, Math.min(slope * 0.28, 0.18));
     } else {
-      // mix in cliff colour for steep slopes
+      // Broad, overlapping colour patches break up the flat rim without
+      // changing height samples or advancing the placement RNG.
+      const patch = Math.sin(x * 0.37 + z * 0.18 + y) * Math.sin(z * 0.51 - x * 0.09);
+      tmp.lerp(patch > 0 ? c2 : c0, Math.abs(patch) * 0.22);
       tmp.lerp(cliffCol, Math.min(slope * 1.6, 0.85));
+      if (water) {
+        const depth = WATER_SURFACE_Y - y;
+        const wet = smoothstep(-0.38, 0.04, depth);
+        const deep = smoothstep(0, 2.4, depth);
+        tmp.lerp(water, deep * 0.64).multiplyScalar(1 - wet * 0.16 - deep * 0.24);
+      }
     }
 
     // subtle noise speckle; cloud terrain gets less contrast so it reads as
@@ -370,6 +405,7 @@ export function makeTerrain(biome, heightFn, worldState = state) {
   const mat = makeTerrainPBRMaterial(biome, heightFn);
 
   const terrainClipCenter = clipCenter(worldState);
+  trimIslandGrid(geo, terrainClipCenter);
   applyTerrainClip(mat, terrainClipCenter);
 
   const mesh = new THREE.Mesh(geo, mat);

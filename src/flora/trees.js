@@ -152,27 +152,32 @@ export function leafballtree(biome) {
     // Curved, anchored leaf. Local y=0 is the upper attachment point and
     // local -Y is the tip. Local +Z bows outward, so upper-row tips sit in
     // front of lower-row bases like overlapping shingles.
+    const leafProfile = {
+      lengthSegs: 14,
+      length: 0.42,
+      maxWidth: 0.165,
+      minWidth: 0.006,
+      profileExp: 0.72,
+      taperEnd: 0.16,
+      centerLift: 0.012,
+      centerLiftFade: 0.35,
+      tipCurlStrength: 0.060,
+      tipCurlExp: 1.45,
+      edgeCurlStrength: 0.010,
+    };
     const leafGeo = pooled("leafballtree.leaf.geo", () =>
       buildLeafGeo({
-        lengthSegs: 14,
+        ...leafProfile,
         widthSegs: 8,
-        length: 0.42,
-        maxWidth: 0.165,
-        minWidth: 0.006,
-        profileExp: 0.72,
-        taperEnd: 0.16,
-        centerLift: 0.012,
-        centerLiftFade: 0.35,
-        tipCurlStrength: 0.060,
-        tipCurlExp: 1.45,
-        edgeCurlStrength: 0.010,
         centerRibLift: 0.030,
         secondaryRibLift: 0.018,
         secondaryRibFrequency: 8.5,
       })
     );
     const leafOutlineGeo = pooled("leafballtree.leaf.outline.geo", () => {
-      const geo = leafGeo.clone();
+      // The unlit backing only needs both edges and a spine. Match every
+      // length sample so the contour stays registered as the tip flutters.
+      const geo = buildLeafGeo({ ...leafProfile, widthSegs: 2 });
       const pos = geo.attributes.position;
       for (let i = 0; i < pos.count; i++) {
         const y = pos.getY(i);
@@ -180,8 +185,6 @@ export function leafballtree(biome) {
         pos.setY(i, y < 0 ? y * 1.04 : y);
         pos.setZ(i, pos.getZ(i) - 0.006);
       }
-      pos.needsUpdate = true;
-      geo.computeVertexNormals();
       return geo;
     });
     const leafOutlineMat = pooled("leafballtree.leaf.outline.mat", () =>
@@ -281,9 +284,18 @@ export function leafballtree(biome) {
         g.add(outline);
       }
     }
+    const leafTint = new THREE.Color();
     for (let i = 0; i < leafBuckets.length; i++) {
       const leaves = makeInstancedLeafBatch(leafGeo, leafMats[i], leafBuckets[i], !useCanopyShadowProxy);
-      if (leaves) g.add(leaves);
+      if (!leaves) continue;
+      // The seeded positions give each crown a different pattern of warm
+      // and cool clusters without advancing the world's random sequence.
+      for (let j = 0; j < leaves.count; j++) {
+        const m = leafBuckets[i][j].elements;
+        const tone = 0.65 * Math.sin(m[12] * 6 + m[13] * 4 + m[14] * 3) + 0.35 * Math.cos(j * 2.4);
+        leaves.setColorAt(j, leafTint.setRGB(1 + tone * 0.21, 1 + tone * 0.11, 1 - tone * 0.08));
+      }
+      g.add(leaves);
     }
     if (useCanopyShadowProxy) {
       g.add(makeLeafballCanopyShadowProxy(canopyCenter, canopyRadius));

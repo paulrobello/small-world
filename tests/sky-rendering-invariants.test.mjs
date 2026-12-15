@@ -10,6 +10,7 @@
 // AURORA_TINTS map rather than pinning biomes.js's exact formatting.
 
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
 
 globalThis.__APP_VERSION__ = 'test';
 globalThis.window = {
@@ -38,10 +39,45 @@ globalThis.document = {
 };
 
 const { BIOMES, AURORA_TINTS } = await import('../src/biomes.js');
-const { makeAurora } = await import('../src/sky.js');
+const { makeAurora, makeSkyDome, makeStarfield, makeMountainBackdrop, updateSkyColors } = await import('../src/sky.js');
 const { makeTerrain, makeHeightFn, pickLayout } = await import('../src/terrain.js');
 const { createNoise2D } = await import('simplex-noise');
 const { state } = await import('../src/state.js');
+
+{
+  const biome = BIOMES.find(b => b.id === 'verdant');
+  const dome = makeSkyDome(biome);
+  const stars = makeStarfield();
+  for (const backdrop of [dome, stars]) {
+    assert.equal(backdrop.material.depthTest, true);
+    assert.equal(backdrop.material.depthFunc, THREE.LessEqualDepth, 'Far plane must pass at cleared depth');
+    assert.equal(backdrop.material.depthWrite, false, 'Backdrop must preserve shared scene and bloom depth');
+  }
+  assert.match(dome.material.vertexShader, /gl_Position = clip\.xyww;/);
+  assert.match(stars.material.vertexShader, /gl_Position\.z = gl_Position\.w;/);
+  const mountains = makeMountainBackdrop(biome);
+  for (const ring of mountains.children) {
+    const colors = ring.geometry.attributes.color;
+    assert.equal(colors.getW(0), 1, 'Mountain peaks remain visible');
+    assert.equal(colors.getW(colors.count - 1), 0, 'Mountain bases should dissolve');
+  }
+  const palette = {
+    sky: new THREE.Color(biome.sky), fog: new THREE.Color(biome.fog),
+    duskSky: new THREE.Color(biome.dusk.sky), duskFog: new THREE.Color(biome.dusk.fog),
+    nightSky: new THREE.Color(biome.night.sky), nightFog: new THREE.Color(biome.night.fog),
+  };
+  state.sunLight = new THREE.DirectionalLight(biome.sun);
+  state.sunLight.position.set(-12, 6, 4);
+  const u = dome.material.uniforms;
+  updateSkyColors(dome, mountains, palette, 0.5, 0.5);
+  assert.ok(u.uSunDir.value.equals(state.sunLight.position.clone().normalize()));
+  assert.ok(u.uHorizon.value.equals(palette.duskFog));
+  updateSkyColors(dome, mountains, palette, 0, 1);
+  assert.ok(u.uHorizon.value.equals(palette.nightFog));
+  assert.ok(u.uZenith.value.b > 0, 'Preserve the night palette instead of clipping to black');
+  assert.ok(mountains.userData.nearMat.color.b < mountains.userData.farMat.color.b);
+  state.sunLight = null;
+}
 
 // test_aurora_respects_scene_depth_without_writing_depth
 {

@@ -123,7 +123,7 @@ export function placeInstanced(geo, mat, count, heightFn, opts = {}) {
 
 // Thin tapered stem.
 export const _wfStemGeo = /* @__PURE__ */ (() => {
-  const geo = new THREE.CylinderGeometry(0.006, 0.012, 0.44, 5, 3).translate(0, 0.22, 0);
+  const geo = new THREE.CylinderGeometry(0.006, 0.012, 0.44, 5, 2, true).translate(0, 0.22, 0);
   // slight organic curve
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
@@ -138,8 +138,8 @@ export const _wfStemGeo = /* @__PURE__ */ (() => {
 
 // Small pistil (flower center) — flattened yellow sphere.
 export const _wfPistilGeo = /* @__PURE__ */ (() => {
-  const geo = new THREE.SphereGeometry(0.018, 6, 5);
-  geo.scale(1, 0.55, 1);
+  const geo = new THREE.SphereGeometry(0.022, 6, 4);
+  geo.scale(1, 0.65, 1);
   return geo;
 })();
 export const _wfPistilMat = /* @__PURE__ */ new THREE.MeshStandardMaterial({
@@ -151,8 +151,9 @@ export const _wfPistilMat = /* @__PURE__ */ new THREE.MeshStandardMaterial({
 // Small petal — a shorter, wider version of the leafball teardrop.
 export const _wfPetalGeo = /* @__PURE__ */ (() => {
   const lengthSegs = 4;
-  const widthSegs = 3;
+  const widthSegs = 2;
   const positions = [];
+  const colors = [];
   const uvs = [];
   const indices = [];
   for (let iy = 0; iy <= lengthSegs; iy++) {
@@ -164,6 +165,8 @@ export const _wfPetalGeo = /* @__PURE__ */ (() => {
       const centerLift = (1 - Math.abs(side)) * 0.006 * (1 - v * 0.4);
       const tipCurl = 0.025 * v ** 1.3;
       positions.push(side * halfWidth, v * 0.08, tipCurl + centerLift);
+      const light = 0.68 + 0.46 * v + 0.08 * Math.abs(side);
+      colors.push(light + 0.14 * (1 - v), light, light - 0.19 * (1 - v));
       uvs.push(u, v);
     }
   }
@@ -178,6 +181,7 @@ export const _wfPetalGeo = /* @__PURE__ */ (() => {
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
   geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
@@ -186,9 +190,10 @@ export const _wfPetalGeo = /* @__PURE__ */ (() => {
 
 // Small leaf — reused from leafballtree shape but miniaturised.
 export const _wfLeafGeo = /* @__PURE__ */ (() => {
-  const lengthSegs = 5;
-  const widthSegs = 3;
+  const lengthSegs = 4;
+  const widthSegs = 2;
   const positions = [];
+  const colors = [];
   const uvs = [];
   const indices = [];
   for (let iy = 0; iy <= lengthSegs; iy++) {
@@ -201,6 +206,8 @@ export const _wfLeafGeo = /* @__PURE__ */ (() => {
       const tipCurl = 0.030 * v ** 1.45;
       const edgeCurl = -Math.abs(side) * 0.005 * Math.sin(Math.PI * v);
       positions.push(side * halfWidth, -v * 0.15, tipCurl + centerLift + edgeCurl);
+      const light = 0.66 + 0.6 * v + 0.2 * (1 - Math.abs(side));
+      colors.push(light * 1.12, light, light * 0.89);
       uvs.push(u, v);
     }
   }
@@ -215,6 +222,7 @@ export const _wfLeafGeo = /* @__PURE__ */ (() => {
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
   geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
@@ -233,6 +241,7 @@ export const _wfStemMat = /* @__PURE__ */ applyWindSway(
 export const _wfLeafMat = /* @__PURE__ */ applyWindSway(
   new THREE.MeshStandardMaterial({
     color: "#3a7228",
+    vertexColors: true,
     side: THREE.DoubleSide,
     flatShading: true,
     roughness: 0.80,
@@ -245,6 +254,7 @@ export function _wfPetalMat(color, glow) {
   return applyWindSway(
     new THREE.MeshStandardMaterial({
       color: baseCol,
+      vertexColors: true,
       emissive: glow ? baseCol.clone() : 0x000000,
       emissiveIntensity: glow ? 1.1 : 0,
       side: THREE.DoubleSide,

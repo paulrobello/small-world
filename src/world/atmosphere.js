@@ -50,10 +50,7 @@ export async function buildAtmosphereAndTerrain({ worldState, worldScene, biome,
   // Switch background music to match the biome (streams on demand).
   switchMusic(biome);
 
-  // Bloom is purely additive in the custom composite (base + bloom*uStrength,
-  // see _bloomCompositeShader). It can only brighten the frame, so darkBiomes
-  // can keep bloom on — and the obsidian shard / glow eye / ember halos are
-  // exactly the visual feature those moody biomes benefit from.
+  // The combined pass adds emissive halos after shading, even in dark biomes.
   if (worldState.postfx) worldState.postfx.setBloom(worldState.userSettings.bloom && biome.bloom !== false);
   // depth-fog post pass tints distant pixels toward the same atmosphere color
   // as the in-scene FogExp2, just with a more painterly far-field falloff.

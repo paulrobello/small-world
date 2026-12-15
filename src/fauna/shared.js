@@ -10,6 +10,23 @@ import { nearestCenter } from "../terrain.js";
  */
 export const WATER_AVOID_Y = 0.0;
 
+/** @returns {THREE.MeshStandardMaterial} Glossy dark eye with a soft studio catchlight. */
+export function makePupilMaterial() {
+  const material = new THREE.MeshStandardMaterial({ color: 0x141324, roughness: 0.22 });
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <opaque_fragment>",
+      `vec2 glint = normal.xy - vec2(-0.28, 0.35);
+       float radius = length(glint);
+       float aa = clamp(fwidth(radius), 0.015, 0.15);
+       float catchlight = 1.0 - smoothstep(0.22 - aa, 0.22 + aa, radius);
+       outgoingLight = mix(outgoingLight, vec3(1.0, 0.98, 0.94), catchlight);
+       #include <opaque_fragment>`
+    );
+  };
+  return material;
+}
+
 // ── Terrain helpers ──────────────────────────────────────────────────────
 // Shared terrain sampling utilities used by walkers, crawlers, and burrowers.
 

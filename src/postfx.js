@@ -1,14 +1,10 @@
 import * as THREE from "three";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
-import { Pass, FullScreenQuad } from "three/addons/postprocessing/Pass.js";
+import { FullScreenQuad } from "three/addons/postprocessing/Pass.js";
 import { state } from "./state.js";
 import { LOWFX } from "./lowfx.js";
 
-// Every fullscreen-quad pass in this file (bloom down/upsample, srgb output,
-// bloom composite, tilt-shift, depth-FX, the input copy pass) shares this
-// exact vertex shader — it just forwards `uv` and projects a clip-space
-// quad. Extracted once instead of seven byte-identical copies.
 const _FULLSCREEN_QUAD_VERTEX_SHADER = `
     varying vec2 vUv;
     void main() {
@@ -133,16 +129,8 @@ const _bloomUpsampleShader = {
  */
 export const BLOOM_LAYER = 1;
 
-// Custom output pass: ACES tone-mapping + exposure, then sRGB OETF.
-// Three.js r184 skips BOTH tone-mapping AND sRGB encoding when rendering to
-// a non-screen render target (see WebGLProgram.js: outputColorSpace falls back
-// to workingColorSpace=LinearSRGB, and toneMapping is set to NoToneMapping).
-// Since the post-fx pipeline renders the scene to depthRT (an off-screen FBO),
-// neither is applied during the scene render. This pass fills that gap by
-// applying the same ACES Filmic tone-mapping + exposure used by the renderer,
-// followed by linear → sRGB for display. Doing it here (once, at the end of
-// the composer chain) instead of per-material ensures a single consistent
-// tone-map pass regardless of how many intermediate shader passes ran.
+// Three keeps offscreen targets in linear HDR. Apply the renderer's exposure,
+// an ACES filmic approximation and the sRGB transfer function once on output.
 const _srgbOutputShader = {
   uniforms: {
     tDiffuse: { value: null },
@@ -155,7 +143,6 @@ const _srgbOutputShader = {
     uniform float uExposure;
     varying vec2 vUv;
 
-    // ACES Filmic tone mapping (matches THREE.ACESFilmicToneMapping)
     vec3 ACESFilmic(vec3 x) {
       float a = 2.51;
       float b = 0.03;
@@ -176,32 +163,6 @@ const _srgbOutputShader = {
       vec3 color = t.rgb * uExposure;
       color = ACESFilmic(color);
       gl_FragColor = vec4(linearToSRGB(color), t.a);
-    }
-  `,
-};
-
-// Additive composite of the bloom-only blurred image on top of the main
-// render. tBloom is the bloom composer's output (layer-1 scene blurred by
-// UnrealBloomPass); when bloom is disabled the strength uniform is 0 and the
-// shader passes through unchanged.
-const _bloomCompositeShader = {
-  uniforms: {
-    tDiffuse: { value: null },
-    tBloom: { value: null },
-    uStrength: { value: 1.0 },
-  },
-  vertexShader: _FULLSCREEN_QUAD_VERTEX_SHADER,
-  fragmentShader: `
-    precision highp float;
-    uniform sampler2D tDiffuse;
-    uniform sampler2D tBloom;
-    uniform float uStrength;
-    varying vec2 vUv;
-    void main() {
-      vec4 base = texture2D(tDiffuse, vUv);
-      if (uStrength <= 0.001) { gl_FragColor = base; return; }
-      vec3 bloom = texture2D(tBloom, vUv).rgb;
-      gl_FragColor = vec4(base.rgb + bloom * uStrength, base.a);
     }
   `,
 };
@@ -307,13 +268,14 @@ const _tiltShiftShader = {
   `,
 };
 
-// Combined depth-driven effects: edge outlines, contact AO, and painterly
-// far-field fog. Each strength uniform goes to 0 when its checkbox is off,
-// so a single pass covers all three with one tDepth sample per neighbour.
+// tScene is external to the composer: ShaderPass only rebinds tDiffuse.
+// Adding bloom after the depth effects keeps ink lines underneath the glow.
 const _depthFXShader = {
   uniforms: {
-    tDiffuse: { value: null },
+    tScene: { value: null },
     tDepth: { value: null },
+    tBloom: { value: null },
+    uBloomStrength: { value: 0.0 },
     uResolution: { value: new THREE.Vector2(1, 1) },
     uCameraNear: { value: 0.1 },
     uCameraFar: { value: 400.0 },
@@ -323,16 +285,18 @@ const _depthFXShader = {
     uAoRadius: { value: 4.0 },           // px
     uFogStrength: { value: 1.0 },        // 0..1
     uFogColor: { value: new THREE.Color(0x9fb6c4) },
-    uFogNear: { value: 30.0 },           // world units — sharp here
-    uFogFar: { value: 160.0 },           // fully fogged here
+    uFogNear: { value: 42.0 },           // world units — sharp here
+    uFogFar: { value: 160.0 },           // maximum added haze
     uUnderwaterColor: { value: new THREE.Color(0x3f9fb5) },
     uUnderwaterStrength: { value: 0.0 },
   },
   vertexShader: _FULLSCREEN_QUAD_VERTEX_SHADER,
   fragmentShader: `
     precision highp float;
-    uniform sampler2D tDiffuse;
+    uniform sampler2D tScene;
     uniform sampler2D tDepth;
+    uniform sampler2D tBloom;
+    uniform float uBloomStrength;
     uniform vec2 uResolution;
     uniform float uCameraNear;
     uniform float uCameraFar;
@@ -355,8 +319,9 @@ const _depthFXShader = {
     }
 
     void main() {
-      vec4 base = texture2D(tDiffuse, vUv);
-      float depth = linDepth(vUv);
+      vec4 base = texture2D(tScene, vUv);
+      bool needsDepth = uOutlineStrength + uAoStrength + uFogStrength > 0.001;
+      float depth = needsDepth ? linDepth(vUv) : uCameraFar;
       vec2 px = 1.0 / uResolution;
 
       // ── outlines: sobel-on-linear-depth, normalized so close edges read
@@ -374,7 +339,7 @@ const _depthFXShader = {
         float scale = max(depth, 0.1) * 0.04;
         float edge = (abs(dL - dR) + abs(dU - dD)) / scale;
         edge = clamp(edge - 1.0, 0.0, 1.0); // ignore mild slope, keep cliffs/silhouettes
-        float k = edge * uOutlineStrength * 0.6;
+        float k = edge * uOutlineStrength * mix(0.42, 0.15, smoothstep(18.0, 95.0, depth));
         base.rgb *= (1.0 - k);
       }
 
@@ -395,22 +360,18 @@ const _depthFXShader = {
         for (int i = 0; i < 6; i++) {
           float nd = linDepth(vUv + dirs[i] * r * px);
           float diff = depth - nd;
-          // Only neighbours that are clearly closer count; clamp the upper
-          // range so a giant depth gap (object vs sky) doesn't max out AO.
-          occ += smoothstep(0.05, 0.6, diff);
+          // Distant silhouettes cannot cast contact shadows on the background.
+          occ += smoothstep(0.05, 0.55, diff) * (1.0 - smoothstep(0.6, 2.0, diff));
         }
         occ /= 6.0;
         float k = occ * uAoStrength * 0.5;
         base.rgb *= (1.0 - k);
       }
 
-      // ── painterly far-field fog: smoothstep mix toward uFogColor based
-      // on linear view-distance. Augments the existing FogExp2 with a
-      // tunable, more aggressive far-field tint. Gated on skyMask so it
-      // doesn't smother distant sky-layer geometry (cloud sprites,
-      // mountain backdrop) by replacing their color with fog tint.
+      // The world already has FogExp2. Keep some contrast at the back
+      // of the island and leave the backdrop's own atmospheric gradient intact.
       if (uFogStrength > 0.001 && skyMask > 0.5) {
-        float f = smoothstep(uFogNear, uFogFar, depth) * uFogStrength;
+        float f = smoothstep(uFogNear, uFogFar, depth) * uFogStrength * 0.48;
         base.rgb = mix(base.rgb, uFogColor, f);
       }
 
@@ -418,63 +379,17 @@ const _depthFXShader = {
         base.rgb = mix(base.rgb, uUnderwaterColor, uUnderwaterStrength);
       }
 
+      if (uBloomStrength > 0.001) {
+        base.rgb += texture2D(tBloom, vUv).rgb * uBloomStrength;
+      }
       gl_FragColor = base;
     }
   `,
 };
 
-// Minimal passthrough shader for InputPass — copies an external render
-// target's color into the composer's ping-pong chain without re-rendering
-// the scene.
-const _copyShader = {
-  uniforms: { tDiffuse: { value: null } },
-  vertexShader: _FULLSCREEN_QUAD_VERTEX_SHADER,
-  fragmentShader: `
-    uniform sampler2D tDiffuse;
-    varying vec2 vUv;
-    void main() {
-      gl_FragColor = texture2D(tDiffuse, vUv);
-    }
-  `,
-};
-
 /**
- * Replacement for `RenderPass` in the main composer chain. Instead of
- * re-rendering the scene, it copies an already-rendered external color
- * target (the depth pre-pass RT) into the EffectComposer ping-pong buffers —
- * cutting scene renders from 2 to 1 when any depth-dependent FX is active.
- */
-export class InputPass extends Pass {
-  /** @param {THREE.Texture} sourceTexture - color texture to copy each render call; change it later via {@link InputPass#setSourceTexture}. */
-  constructor(sourceTexture) {
-    super();
-    this._sourceTexture = sourceTexture;
-    this.uniforms = THREE.UniformsUtils.clone(_copyShader.uniforms);
-    this.material = new THREE.ShaderMaterial({
-      uniforms: this.uniforms,
-      vertexShader: _copyShader.vertexShader,
-      fragmentShader: _copyShader.fragmentShader,
-    });
-    this._scene = new THREE.Scene();
-    this._camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    this._quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
-    this._scene.add(this._quad);
-  }
-  /** Swap the external texture copied on the next {@link InputPass#render} call. @param {THREE.Texture} sourceTexture */
-  setSourceTexture(sourceTexture) {
-    this._sourceTexture = sourceTexture;
-  }
-  /** Ignores readBuffer — always reads from the external source texture set via the constructor or {@link InputPass#setSourceTexture}. */
-  render(renderer, writeBuffer /* , readBuffer */) {
-    this.uniforms.tDiffuse.value = this._sourceTexture;
-    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
-    renderer.render(this._scene, this._camera);
-  }
-}
-
-/**
- * Build the post-processing pipeline: an `EffectComposer` chain (input copy
- * → combined depth-FX pass → bloom composite → tilt-shift → sRGB output)
+ * Build the post-processing pipeline: an EffectComposer chain (combined
+ * depth-FX and bloom composite → optional tilt-shift → ACES/sRGB output)
  * plus a separate depth pre-pass render target kept OUTSIDE the composer's
  * ping-pong buffers. Keeping the depth attachment off the composer's own
  * ping-pong RTs avoids a WebGL feedback loop (sampling a depth texture while
@@ -688,25 +603,10 @@ export function initPostFX(renderer, scene, camera) {
   const composer = new EffectComposer(renderer);
   composer.setSize(size.x, size.y);
 
-  // InputPass copies color from the depth pre-pass render target into the
-  // composer's ping-pong chain. This replaces the old RenderPass that
-  // re-rendered the entire scene — cutting scene renders from 2 to 1 when
-  // any depth-dependent FX is active.
-  const inputPass = new InputPass(depthRT.texture);
-  composer.addPass(inputPass);
-
-  // Composite the bloom-only blurred output onto the main render. Whole
-  // pass is `enabled = false` when bloom is off so the composer skips it.
-  const bloomCompositePass = new ShaderPass(_bloomCompositeShader);
-  // Composite weight — tuned against the mip chain's accumulated pyramid.
   const BLOOM_COMPOSITE_STRENGTH = 1.8;
-  bloomCompositePass.uniforms.uStrength.value =
-    state.userSettings.bloom ? BLOOM_COMPOSITE_STRENGTH : 0.0;
-  // Skip the composite pass entirely when bloom is off — one fewer
-  // fullscreen pass and ping-pong copy every frame.
-  bloomCompositePass.enabled = !!state.userSettings.bloom;
-
   const depthFXPass = new ShaderPass(_depthFXShader);
+  depthFXPass.uniforms.tScene.value = depthRT.texture;
+  depthFXPass.uniforms.uBloomStrength.value = state.userSettings.bloom ? BLOOM_COMPOSITE_STRENGTH : 0;
   depthFXPass.uniforms.tDepth.value = depthTexture;
   depthFXPass.uniforms.uResolution.value.copy(size);
   depthFXPass.uniforms.uCameraNear.value = camera.near;
@@ -714,18 +614,7 @@ export function initPostFX(renderer, scene, camera) {
   depthFXPass.uniforms.uOutlineStrength.value = state.userSettings.outline ? 1.0 : 0.0;
   depthFXPass.uniforms.uAoStrength.value = state.userSettings.ao ? 1.0 : 0.0;
   depthFXPass.uniforms.uFogStrength.value = state.userSettings.depthFog ? 1.0 : 0.0;
-  // enabled flag tracks whether ANY sub-effect is on, so the composer can
-  // skip the pass entirely when all three are off.
-  depthFXPass.enabled =
-    state.userSettings.outline ||
-    state.userSettings.ao ||
-    state.userSettings.depthFog ||
-    depthFXPass.uniforms.uUnderwaterStrength.value > 0.001;
   composer.addPass(depthFXPass);
-
-  // Bloom composites after the depth-FX pass so depth outlines are part of
-  // the base image below the halo instead of drawing over bright bloom.
-  composer.addPass(bloomCompositePass);
 
   const tiltShiftPass = new ShaderPass(_tiltShiftShader);
   tiltShiftPass.uniforms.tDepth.value = depthTexture;
@@ -735,38 +624,40 @@ export function initPostFX(renderer, scene, camera) {
   tiltShiftPass.enabled = state.userSettings.tiltShift;
   composer.addPass(tiltShiftPass);
 
-  composer.addPass(new ShaderPass(_srgbOutputShader));
+  const outputPass = new ShaderPass(_srgbOutputShader);
+  composer.addPass(outputPass);
 
   function refreshDepthFXEnabled() {
     depthFXPass.enabled =
+      depthFXPass.uniforms.uBloomStrength.value > 0.001 ||
       depthFXPass.uniforms.uOutlineStrength.value > 0.001 ||
       depthFXPass.uniforms.uAoStrength.value > 0.001 ||
       depthFXPass.uniforms.uFogStrength.value > 0.001 ||
       depthFXPass.uniforms.uUnderwaterStrength.value > 0.001;
+    // A tilt-only frame also reads the scene directly, without a copy pass.
+    tiltShiftPass.textureID = depthFXPass.enabled ? "tDiffuse" : null;
+    if (!depthFXPass.enabled) tiltShiftPass.uniforms.tDiffuse.value = depthRT.texture;
   }
+  refreshDepthFXEnabled();
 
   return {
     composer,
     tiltShiftPass,
     depthFXPass,
     // Anything that reads depth keeps the depth pre-pass alive.
-    isActive: () =>
-      state.userSettings.bloom ||
-      tiltShiftPass.enabled ||
-      depthFXPass.enabled,
+    isActive: () => tiltShiftPass.enabled || depthFXPass.enabled,
     render: (s, cam) => {
       // Render depthRT first so bloom and depth FX have a fresh depthTexture.
       const prevTarget = renderer.getRenderTarget();
       renderer.setRenderTarget(depthRT);
       renderer.clear();
       renderer.render(s, cam);
-      inputPass.setSourceTexture(depthRT.texture);
-      renderer.setRenderTarget(prevTarget);
-
-      if (state.userSettings.bloom) {
-        // Emissive capture + down/up mip pyramid; output lands at half res.
-        bloomCompositePass.uniforms.tBloom.value = renderBloomChain(s, cam);
+      if (depthFXPass.uniforms.uBloomStrength.value > 0.001) {
+        depthFXPass.uniforms.tBloom.value = renderBloomChain(s, cam);
       }
+      renderer.setRenderTarget(prevTarget);
+      if (s.fog) depthFXPass.uniforms.uFogColor.value.copy(s.fog.color);
+      outputPass.uniforms.uExposure.value = renderer.toneMappingExposure;
       composer.render();
     },
     onResize: (w, h) => {
@@ -789,8 +680,9 @@ export function initPostFX(renderer, scene, camera) {
       depthRT.setSize(pw, ph);
     },
     setBloom: (on) => {
-      bloomCompositePass.uniforms.uStrength.value = on ? BLOOM_COMPOSITE_STRENGTH : 0.0;
-      bloomCompositePass.enabled = !!on;
+      depthFXPass.uniforms.uBloomStrength.value = on ? BLOOM_COMPOSITE_STRENGTH : 0.0;
+      if (!on) depthFXPass.uniforms.tBloom.value = null;
+      refreshDepthFXEnabled();
     },
     setBloomRadius: (r) => { applyBloomRadiusSetting(r); },
     setTiltShift: (on) => { tiltShiftPass.enabled = on; },
@@ -839,10 +731,6 @@ export function initPostFX(renderer, scene, camera) {
       bloomQuad?.dispose?.();          // FullScreenQuad disposes its geometry + material
       bloomDownMat?.dispose?.();
       bloomUpMat?.dispose?.();
-      // InputPass doesn't override Pass.dispose() — its material and quad
-      // geometry need explicit teardown.
-      inputPass?.material?.dispose?.();
-      inputPass?._quad?.geometry?.dispose?.();
       depthRT?.dispose?.();
       depthTexture?.dispose?.();
       composer?.dispose?.();

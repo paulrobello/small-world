@@ -51,7 +51,9 @@ globalThis.__APP_VERSION__ = 'test';
   const scene = {
     traverse(visit) {
       visit(casterA);
-      visit({ isMesh: true, castShadow: false });
+      visit({ isMesh: true, userData: { isFurShell: true } });
+      visit({ isMesh: true, isInstancedMesh: true, count: 8, userData: { isFurShell: true } });
+      visit({ isMesh: true, isInstancedMesh: true, count: 100 });
     },
   };
   const renderer = { getPixelRatio: () => 1, domElement: { width: 100, height: 100 } };
@@ -79,6 +81,7 @@ globalThis.__APP_VERSION__ = 'test';
   assert.ok(report.phaseTimings.phases.render, 'phase timings collected via measurePerfPhase should appear in the report');
   assert.ok(report.phaseTimings.frames > 0, 'per-frame CPU phase timings should have been captured, not just scene counts');
   assert.equal(report.scene.shadowCastersByParentVariant.oak, 1, 'shadow casters should be classified by their ancestor inspect variant');
+  assert.equal(report.scene.furShells, 9, 'count individual fur layers, excluding unrelated instances');
 }
 
 assert(

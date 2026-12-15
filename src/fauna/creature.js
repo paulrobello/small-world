@@ -7,7 +7,7 @@ import { buildCatalogSubject } from "../catalog.js";
 import { applyShellFur } from "../fur.js";
 import { BLOOM_LAYER } from "../postfx.js";
 import { makePool } from "../pool.js";
-import { WATER_AVOID_Y, avoidObstacles, colorsClose, sampleTerrainNormal, sampleSlopes, slopeTargetsFromGradient, addAntennae, wrapAngle } from "./shared.js";
+import { WATER_AVOID_Y, avoidObstacles, colorsClose, sampleTerrainNormal, sampleSlopes, slopeTargetsFromGradient, addAntennae, makePupilMaterial, wrapAngle } from "./shared.js";
 import { stepBurrower } from "./creature-mound.js";
 import {
   fishMaxGroundY,
@@ -284,7 +284,9 @@ export function makeCreature(biome, opts = {}) {
       color: bodyCol.clone().offsetHSL(0, -0.2, 0.18),
     })
   );
-  belly.position.set(0, -0.12, 0.05);
+  // Sit just proud of the chest, including the extra depth of the coat.
+  const chestZ = bodyBaseZ * (0.42 + (wantsFur ? 0.06 : 0));
+  belly.position.set(0, -0.12, isBumblebee ? 0.05 : chestZ - 0.265);
   belly.scale.set(0.85, 0.55, 1);
   belly.userData.baseScale = belly.scale.clone();
   group.add(belly);
@@ -302,10 +304,7 @@ export function makeCreature(biome, opts = {}) {
         emissiveIntensity: 1.4,
         roughness: 0.3,
       }))
-    : pooled("pupil.mat", () => new THREE.MeshStandardMaterial({
-        color: 0x0a0a0a,
-        roughness: 0.05,
-      }));
+    : pooled("pupil.mat", makePupilMaterial);
   const eyeGeo = pooled("eye.geo", () => new THREE.SphereGeometry(0.11, 10, 8));
   const pupilGeo = pooled("pupil.geo", () => new THREE.SphereGeometry(0.05, 8, 8));
   const eyeParts = [];

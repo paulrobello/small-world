@@ -199,12 +199,6 @@ window.addEventListener("resize", () => {
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
   postfx.onResize(w, h);
-  if (state.waterMesh && state.waterMesh.material.userData.reflectionUniforms) {
-    state.waterMesh.material.userData.reflectionUniforms.uInvViewport.value.set(
-      1 / w,
-      1 / h
-    );
-  }
 });
 
 let portalTravelInProgress = false;
@@ -417,7 +411,7 @@ function animate() {
       stepButterfly(b, dt, t, state.flowerSpots, state.heightFn);
     for (const b of state.bees)
       stepBee(b, dt, t, state.flowerSpots, state.heightFn);
-    for (const f of state.flocks) stepFlock(f, dt, t);
+    for (const f of state.flocks) stepFlock(f, dt);
   });
   measurePerfPhase("environmentAnimation", () => {
     stepParticles(state.particles, dt, t);
