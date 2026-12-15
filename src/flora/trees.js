@@ -4,7 +4,7 @@ import {
   makeLeafballTreeLeafPBRMaterial,
   makeLeafballTreeTrunkPBRMaterial,
 } from "../pbr.js";
-import { pooled, applyLeafPlateWind, applyLeafPlateGradient, makeInstancedLeafBatch, shouldUseLeafballCanopyShadowProxy, makeLeafballCanopyShadowProxy, getLeafballTreePalette } from "./_shared.js";
+import { pooled, joinFloraParts, skipFloraUUIDs, applyLeafPlateWind, applyLeafPlateGradient, makeInstancedLeafBatch, shouldUseLeafballCanopyShadowProxy, makeLeafballCanopyShadowProxy, getLeafballTreePalette } from "./_shared.js";
 
 /**
  * Builds a simple low-poly tree: a trunk cylinder and a single jittered
@@ -384,7 +384,7 @@ export function snowpine(biome) {
     // rims, closer to the chunky frozen-forest reference than simple cones.
     const PINE_WIND = 0.18;
     const boughSegments = 28;
-    const coneGreen = new THREE.Color(biome.accent).lerp(new THREE.Color("#0d3342"), 0.38);
+    const coneGreen = new THREE.Color(biome.accent).lerp(new THREE.Color("#0b5749"), 0.68);
 
     const trunkGeo = pooled("snowpine.trunk.geo", () =>
       new THREE.CylinderGeometry(0.075, 0.13, 0.62, 6).translate(0, 0.31, 0)
@@ -404,6 +404,7 @@ export function snowpine(biome) {
 
     function applySnowMaskShader(material) {
       material.userData.snowpineSnowShader = true;
+      material.customProgramCacheKey = () => "snowpine";
       material.onBeforeCompile = (shader) => {
         shader.uniforms.uSnowColor = { value: new THREE.Color("#e4edf7") };
         shader.vertexShader = shader.vertexShader
@@ -423,8 +424,9 @@ export function snowpine(biome) {
           .replace(
             "#include <color_fragment>",
             `#include <color_fragment>
-            float snowMask = smoothstep(0.46, 0.52, vSnow);
-            diffuseColor.rgb = mix(diffuseColor.rgb, uSnowColor, snowMask);`
+            float snowMask = smoothstep(0.43, 0.54, vSnow);
+            vec3 snow = uSnowColor * mix(vec3(0.54, 0.72, 0.91), vec3(1.0), vSnow);
+            diffuseColor.rgb = mix(diffuseColor.rgb, snow, snowMask);`
           );
       };
       return material;
@@ -434,7 +436,7 @@ export function snowpine(biome) {
       applyWindSway(
         applySnowMaskShader(
           new THREE.MeshStandardMaterial({
-            color: coneGreen,
+            color: 0xffffff,
             flatShading: false,
             roughness: 0.82,
             vertexColors: true,
@@ -444,7 +446,7 @@ export function snowpine(biome) {
       )
     );
 
-    function makeBoughGeometry(radius, height, tierY) {
+    function makeBoughGeometry(radius, height, tierY, tier) {
       const topY = tierY + height * 0.52;
       const skirtY = tierY - height * 0.32;
       const vertices = [];
@@ -453,28 +455,30 @@ export function snowpine(biome) {
       const innerRing = [];
       const outerRing = [];
       const undersideRing = [];
-      function pushVertex(x, y, z, snow) {
+      function pushVertex(x, y, z, snow, color) {
         const index = vertices.length / 3;
         vertices.push(x, y, z);
         snowMask.push(snow);
-        const color = snow > 0.5 ? new THREE.Color("#e4edf7") : coneGreen;
         colors.push(color.r, color.g, color.b);
         return index;
       }
-      const apex = pushVertex(0, topY, 0, 0);
-      const undersideCenter = pushVertex(0, skirtY + height * 0.02, 0, 0);
+      const recess = coneGreen.clone().multiplyScalar(0.42);
+      const tip = coneGreen.clone().lerp(new THREE.Color("#60b59b"), 0.34);
+      const apex = pushVertex(0, topY, 0, tier === 3 ? 1 : 0, recess);
+      const undersideCenter = pushVertex(0, skirtY + height * 0.02, 0, 0, recess);
       for (let j = 0; j < boughSegments; j++) {
-        const a = (j / boughSegments) * Math.PI * 2;
+        const a = (j / boughSegments) * Math.PI * 2 + tier * 0.79;
+        const drift = Math.sin(3 * a + tier) * 0.045 + Math.cos(5 * a) * 0.025;
         const point = j % 2 === 0;
-        const innerR = radius * (point ? 0.86 : 0.78);
-        const outerR = radius * (point ? 1.08 : 0.96);
-        const innerY = skirtY + height * 0.035;
-        const outerY = skirtY - (point ? height * 0.04 : height * 0.14);
+        const innerR = radius * ((point ? 0.79 : 0.70) + drift);
+        const outerR = radius * ((point ? 1.05 : 0.94) + drift);
+        const innerY = skirtY + height * (0.115 + drift);
+        const outerY = skirtY - height * ((point ? 0.14 : 0.035) + drift);
         const ox = Math.cos(a) * outerR;
         const oz = Math.sin(a) * outerR;
-        innerRing.push(pushVertex(Math.cos(a) * innerR, innerY, Math.sin(a) * innerR, 0));
-        outerRing.push(pushVertex(ox, outerY, oz, 1));
-        undersideRing.push(pushVertex(ox, outerY, oz, 0));
+        innerRing.push(pushVertex(Math.cos(a) * innerR, innerY, Math.sin(a) * innerR, (point ? 0.34 : 0.08) + drift, point ? tip : coneGreen));
+        outerRing.push(pushVertex(ox, outerY, oz, point ? 1 : 0.76, tip));
+        undersideRing.push(pushVertex(ox, outerY, oz, 0, coneGreen));
       }
       const indices = [];
       for (let j = 0; j < boughSegments; j++) {
@@ -506,22 +510,17 @@ export function snowpine(biome) {
     }
 
     const tiers = 4;
-    for (let i = 0; i < tiers; i++) {
-      const tierRadius = 0.82 - i * 0.095;
-      const tierHeight = 0.62 - i * 0.03;
-      const tierY = 0.48 + i * 0.36;
-
-      const boughGeo = pooled("snowpine.bough.geo." + i, () =>
-        makeBoughGeometry(tierRadius, tierHeight, tierY)
-      );
-      const bough = new THREE.Mesh(boughGeo, boughMat);
-      bough.castShadow = true;
-      bough.userData.snowpinePart = "bough";
-      bough.userData.tierRadius = tierRadius;
-      bough.userData.tierY = tierY;
-      bough.userData.zigZagPoints = boughSegments;
-      g.add(bough);
-    }
+    const boughGeo = pooled("snowpine.bough.geo", () =>
+      joinFloraParts(Array.from({ length: tiers }, (_, i) =>
+        makeBoughGeometry(0.82 - i * 0.115, 0.62 - i * 0.03, 0.48 + i * 0.36, i)
+      ))
+    );
+    const bough = new THREE.Mesh(boughGeo, boughMat);
+    skipFloraUUIDs(tiers - 1);
+    bough.castShadow = true;
+    bough.userData.snowpinePart = "bough";
+    bough.userData.zigZagPoints = boughSegments;
+    g.add(bough);
 
     g.userData.obstacleTopY = 1.95;
     return g;

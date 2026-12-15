@@ -40,58 +40,43 @@ function faceNormalY(geometry, faceOffset) {
   return abz * acx - abx * acz;
 }
 
-assert.equal(
-  boughs.length,
-  4,
-  'reference-style snow pine should use exactly four stacked bough skirts.'
-);
-assert.equal(
-  snowRims.length,
-  0,
-  'snow pine snow should be rendered by the bough shader, not separate snow-rim geometry.'
-);
+assert.equal(tree.children.length, 2, 'The trunk and the four combined boughs should use two draws.');
+assert.equal(boughs.length, 1);
+assert.equal(snowRims.length, 0, 'The bough shader should draw the snow.');
+const [bough] = boughs;
+assert(bough.castShadow);
+assert(bough.material.userData.snowpineSnowShader);
+assert.equal(bough.material.flatShading, false);
+const { geometry } = bough;
+const { position, aSnow, color } = geometry.attributes;
+assert.equal(aSnow.count, position.count);
+assert.equal(color.count, position.count);
+assert(new Set(aSnow.array).size > 4, 'Snow depth should vary across the scalloped edge.');
+assert.equal(geometry.groups.length, 0);
+const segments = bough.userData.zigZagPoints;
+assert(segments >= 24);
+const facesPerTier = segments * 4;
+const upperFaceCount = geometry.userData.snowpineUpperFaceCount;
+assert.equal(upperFaceCount, segments * 3);
+assert.equal(geometry.index.count / 3, facesPerTier * 4, 'Exactly four stacked skirts.');
 
-for (let i = 1; i < boughs.length; i++) {
-  assert(
-    boughs[i].userData.tierRadius < boughs[i - 1].userData.tierRadius,
-    'snow pine bough skirts should taper toward the top.'
-  );
-  assert(
-    boughs[i].userData.tierY > boughs[i - 1].userData.tierY,
-    'snow pine bough skirts should stack upward.'
-  );
-}
-
-assert(
-  boughs.every((bough) => bough.geometry.attributes.aSnow && bough.geometry.attributes.color && bough.userData.zigZagPoints >= 24),
-  'snow pine bough geometry should carry a dense snow mask for sharp scalloped shader edges.'
-);
-assert(
-  boughs.every((bough) => bough.material.userData.snowpineSnowShader === true),
-  'snow pine bough snow should be applied through a material shader hook.'
-);
-assert(
-  boughs.every((bough) => bough.material.flatShading === false),
-  'snow pine boughs should use smooth shading so the tree does not look faceted.'
-);
-
-for (const bough of boughs) {
-  const faceCount = bough.geometry.index.count / 3;
-  const upperFaceCount = bough.geometry.userData.snowpineUpperFaceCount;
-  assert(
-    upperFaceCount > 0 && upperFaceCount < faceCount,
-    'snow pine bough geometry should mark which faces are lit upper canopy versus underside.'
-  );
-  for (let face = 0; face < upperFaceCount; face++) {
-    assert(
-      faceNormalY(bough.geometry, face * 3) > 0,
-      'snow pine upper and snow-band bough faces should wind upward so lighting does not go black.'
-    );
+let previousRadius = Infinity;
+let previousTop = 0;
+for (let tier = 0; tier < 4; tier++) {
+  let radius = 0;
+  let top = 0;
+  for (let face = 0; face < facesPerTier; face++) {
+    const offset = (tier * facesPerTier + face) * 3;
+    const normalY = faceNormalY(geometry, offset);
+    assert(face < upperFaceCount ? normalY > 0 : normalY < 0, 'Only underside faces should wind downward.');
+    for (let j = 0; j < 3; j++) {
+      const vertex = geometry.index.getX(offset + j);
+      radius = Math.max(radius, Math.hypot(position.getX(vertex), position.getZ(vertex)));
+      top = Math.max(top, position.getY(vertex));
+    }
   }
-  for (let face = upperFaceCount; face < faceCount; face++) {
-    assert(
-      faceNormalY(bough.geometry, face * 3) < 0,
-      'snow pine underside bough faces should wind downward.'
-    );
-  }
+  assert(radius < previousRadius, 'Bough skirts should taper toward the top.');
+  assert(top > previousTop, 'Bough skirts should stack upward.');
+  previousRadius = radius;
+  previousTop = top;
 }

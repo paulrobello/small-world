@@ -1,163 +1,183 @@
 import * as THREE from "three";
 import { jitterGeo } from "../util.js";
-import { pooled } from "./_shared.js";
+import { joinFloraParts, pooled, skipFloraUUIDs } from "./_shared.js";
+
+const cream = new THREE.Color("#fff2b3");
 
 /**
- * Builds a branching coral flora specimen: a squashed base blob with several
- * tilted branch groups, each a stalk plus a tip polyp and small side knobs,
- * colored from an alternating base/hue-shifted accent pair.
- * @param {object} biome
+ * @param {THREE.BufferGeometry} geo
+ * @param {THREE.Color} low
+ * @param {THREE.Color} high
+ * @returns {THREE.BufferGeometry}
+ */
+function tint(geo, low, high) {
+  const p = geo.attributes.position;
+  const colors = new THREE.BufferAttribute(new Float32Array(p.count * 3), 3);
+  const color = new THREE.Color();
+  geo.computeBoundingBox();
+  const { min, max } = geo.boundingBox;
+  for (let i = 0; i < p.count; i++) {
+    color.lerpColors(low, high, (p.getY(i) - min.y) / (max.y - min.y));
+    colors.setXYZ(i, color.r, color.g, color.b);
+  }
+  geo.boundingBox = null;
+  geo.deleteAttribute("uv");
+  return geo.setAttribute("color", colors);
+}
+
+/**
+ * Retain the first mesh UUID in each shadow class. Skipping the others in
+ * place keeps later size, orientation and world placement rolls unchanged.
+ * @param {THREE.Group} group
+ * @param {THREE.Material} material
+ * @param {boolean} castShadow
+ */
+function batch(group, material, castShadow) {
+  const parts = [];
+  let mesh;
+  return {
+    add(geometry) {
+      if (mesh) skipFloraUUIDs(1);
+      else {
+        mesh = new THREE.Mesh(geometry, material);
+        mesh.castShadow = castShadow;
+        group.add(mesh);
+      }
+      parts.push(geometry);
+    },
+    finish() {
+      mesh.geometry = joinFloraParts(parts);
+    },
+  };
+}
+
+/**
+ * @param {{accent: string}} biome
  * @returns {THREE.Group}
  */
 export function coral(biome) {
-    const g = new THREE.Group();
-    const baseCol = new THREE.Color(biome.accent);
-    const altCol = baseCol.clone().offsetHSL(0.04, -0.05, 0.1);
-    const trunkMat = pooled("coral.trunk.mat", () =>
-      new THREE.MeshStandardMaterial({
-        color: baseCol.clone().offsetHSL(0, 0, -0.1),
-        flatShading: true,
-        roughness: 0.55,
-      })
-    );
-    const baseGeo = pooled("coral.base.geo", () => new THREE.SphereGeometry(0.18, 8, 6));
-    const base = new THREE.Mesh(baseGeo, trunkMat);
-    base.position.y = 0.12;
-    base.scale.set(1.1, 0.55, 1.1);
-    base.castShadow = true;
-    g.add(base);
-    const branchMatBase = pooled("coral.branch.mat.base", () =>
-      new THREE.MeshStandardMaterial({ color: baseCol, flatShading: true, roughness: 0.5 })
-    );
-    const branchMatAlt = pooled("coral.branch.mat.alt", () =>
-      new THREE.MeshStandardMaterial({ color: altCol, flatShading: true, roughness: 0.5 })
-    );
-    const branches = 3 + Math.floor(Math.random() * 3);
-    for (let i = 0; i < branches; i++) {
-      const a = (i / branches) * Math.PI * 2 + Math.random() * 0.4;
-      const len = 0.7 + Math.random() * 0.4;
-      const branchMat = i % 2 === 0 ? branchMatBase : branchMatAlt;
-
-      const branch = new THREE.Group();
-      // anchor the branch group at the base, pointing along the group's local +Y
-      branch.position.set(Math.cos(a) * 0.05, 0.15, Math.sin(a) * 0.05);
-      // tilt outward — rotation is applied to the group, all children follow
-      branch.rotation.z = Math.cos(a) * 0.55;
-      branch.rotation.x = -Math.sin(a) * 0.55;
-      g.add(branch);
-
-      const stalk = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.04, 0.07, len, 5),
-        branchMat
-      );
-      stalk.position.y = len / 2;
-      stalk.castShadow = true;
-      branch.add(stalk);
-
-      // little blob at the tip — coral polyp, parented to the branch so it
-      // tracks the rotated stalk's end.
-      const tip = new THREE.Mesh(
-        jitterGeo(new THREE.IcosahedronGeometry(0.11, 0), 0.04),
-        branchMat
-      );
-      tip.position.y = len + 0.02;
-      tip.scale.set(1.2, 0.7, 1.2);
-      tip.castShadow = true;
-      branch.add(tip);
-
-      // 2 tiny side blobs along the branch
-      for (let k = 0; k < 2; k++) {
-        const u = 0.4 + k * 0.3;
-        const knob = new THREE.Mesh(
-          new THREE.SphereGeometry(0.05 + Math.random() * 0.025, 6, 5),
-          branchMat
-        );
-        knob.position.set(
-          (Math.random() - 0.5) * 0.06,
-          len * u,
-          (Math.random() - 0.5) * 0.06
-        );
-        branch.add(knob);
-      }
+  const group = new THREE.Group();
+  const pink = new THREE.Color(biome.accent);
+  const peach = pink.clone().lerp(cream, 0.34);
+  const root = pink.clone().offsetHSL(-0.025, 0, -0.17);
+  const mat = pooled("coral.trunk.mat", () => {
+    skipFloraUUIDs(3); // former pooled base geometry and two branch finishes
+    return new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.53 });
+  });
+  const branches = batch(group, mat, true);
+  const forks = batch(group, mat, false);
+  const base = tint(new THREE.SphereGeometry(0.2, 8, 6), root, pink);
+  base.scale(1, 0.64, 1).translate(0, 0.105, 0);
+  const count = 3 + Math.floor(Math.random() * 3);
+  // The unpooled base geometry takes the old base mesh's UUID slot.
+  // Its mesh now takes the first branch group's slot.
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2 + Math.random() * 0.4;
+    const len = 0.7 + Math.random() * 0.4;
+    const color = i % 2 ? peach : pink;
+    if (i) skipFloraUUIDs(1);
+    else branches.add(base);
+    const frame = new THREE.Matrix4().makeRotationY(-a)
+      .multiply(new THREE.Matrix4().makeRotationZ(-0.55))
+      .setPosition(Math.cos(a) * 0.045, 0.135, Math.sin(a) * 0.045);
+    const stalk = tint(new THREE.CylinderGeometry(0.052, 0.086, len, 7), root, color);
+    branches.add(stalk.translate(0, len / 2, 0).applyMatrix4(frame));
+    const tip = jitterGeo(new THREE.IcosahedronGeometry(0.1, 0), 0.032);
+    branches.add(tint(tip, color, cream).scale(1, 1.16, 1).translate(0, len, 0).applyMatrix4(frame));
+    for (let k = 0; k < 2; k++) {
+      const radius = 0.057 + Math.random() * 0.021;
+      const fork = new THREE.SphereGeometry(radius, 6, 4);
+      forks.add(fork);
+      const tilt = (0.68 + Math.random() * 0.38) * (k ? -1 : 1);
+      const rise = len * (0.35 + k * 0.29 + Math.random() * 0.06);
+      tint(fork, color, cream).scale(1, 2.8, 1).translate(0, radius * 2, 0)
+        .rotateX(tilt).translate(0, rise, 0).applyMatrix4(frame);
     }
-    return g;
+  }
+  branches.finish();
+  forks.finish();
+  return group;
 }
+
 /**
- * Builds a brain-coral flora specimen: a ring of jittered lobes around a
- * central lobe plus concentric flattened torus "groove" ridges, colored as a
- * warm blend of the biome accent.
- * @param {object} biome
+ * @param {{accent: string}} biome
  * @returns {THREE.Group}
  */
 export function braincoral(biome) {
-    const g = new THREE.Group();
-    const baseCol = new THREE.Color(biome.accent).lerp(new THREE.Color("#fff0a8"), 0.28);
-    const mat = pooled("braincoral.mat", () =>
-      new THREE.MeshStandardMaterial({ color: baseCol, flatShading: true, roughness: 0.58 })
-    );
-    const grooveMat = pooled("braincoral.groove.mat", () =>
-      new THREE.MeshStandardMaterial({
-        color: baseCol.clone().offsetHSL(0, -0.08, -0.16),
-        flatShading: true,
-        roughness: 0.7,
-      })
-    );
-    const lobes = 5 + Math.floor(Math.random() * 3);
-    for (let i = 0; i < lobes; i++) {
-      const a = (i / lobes) * Math.PI * 2;
-      const r = 0.11 + Math.random() * 0.05;
-      const lobe = new THREE.Mesh(jitterGeo(new THREE.IcosahedronGeometry(r, 0), 0.025), mat);
-      const ring = i === 0 ? 0 : 0.12 + Math.random() * 0.08;
-      lobe.position.set(Math.cos(a) * ring, 0.12 + Math.random() * 0.05, Math.sin(a) * ring);
-      lobe.scale.set(1.4, 0.65, 1.15);
-      lobe.castShadow = true;
-      g.add(lobe);
+  const group = new THREE.Group();
+  const orange = new THREE.Color(biome.accent).lerp(cream, 0.32);
+  const amber = orange.clone().offsetHSL(0, 0, -0.22);
+  const mat = pooled("braincoral.mat", () => {
+    skipFloraUUIDs(1); // former separate groove finish
+    return new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.58 });
+  });
+  const lobes = batch(group, mat, true);
+  const ridges = batch(group, mat, false);
+  const count = 5 + Math.floor(Math.random() * 3);
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2;
+    const r = 0.11 + Math.random() * 0.05;
+    const lobe = jitterGeo(new THREE.IcosahedronGeometry(r, 0), 0.025);
+    lobes.add(lobe);
+    const ring = i === 0 ? 0 : 0.13 + Math.random() * 0.08;
+    const y = 0.11 + Math.random() * 0.045;
+    tint(lobe, amber, orange).scale(1.35, 0.92, 1.25)
+      .translate(Math.cos(a) * ring, y, Math.sin(a) * ring);
+  }
+  for (let i = 0; i < 4; i++) {
+    const radius = 0.048 + i * 0.065;
+    const ridge = new THREE.TorusGeometry(radius, 0.037, 5, 22).rotateX(Math.PI / 2);
+    const p = ridge.attributes.position;
+    for (let v = 0; v < p.count; v++) {
+      const x = p.getX(v), z = p.getZ(v);
+      const a = Math.atan2(z, x);
+      const ripple = 1 + 0.1 * Math.sin(5 * a) + 0.06 * Math.cos(3 * a);
+      p.setXYZ(v, x * ripple, p.getY(v) + 0.3 - radius * radius * 1.65, z * ripple);
     }
-    for (let i = 0; i < 4; i++) {
-      const ridge = new THREE.Mesh(new THREE.TorusGeometry(0.13 + i * 0.035, 0.008, 5, 24), grooveMat);
-      ridge.rotation.x = Math.PI / 2;
-      ridge.position.y = 0.22 + i * 0.005;
-      ridge.scale.z = 0.55;
-      g.add(ridge);
-    }
-    return g;
+    ridge.computeVertexNormals();
+    ridges.add(tint(ridge, amber, cream));
+  }
+  lobes.finish();
+  ridges.finish();
+  return group;
 }
+
 /**
- * Builds a cup-coral flora specimen: several tilted, tapered cylinder "cups"
- * each rimmed with a thin torus lip, arranged in a ring, colored from a
- * hue-shifted variant of the biome accent.
- * @param {object} biome
+ * @param {{accent: string}} biome
  * @returns {THREE.Group}
  */
 export function cupcoral(biome) {
-    const g = new THREE.Group();
-    const baseCol = new THREE.Color(biome.accent).offsetHSL(-0.05, -0.08, 0.08);
-    const mat = pooled("cupcoral.mat", () =>
-      new THREE.MeshStandardMaterial({
-        color: baseCol,
-        side: THREE.DoubleSide,
-        flatShading: true,
-        roughness: 0.55,
-      })
-    );
-    const cups = 3 + Math.floor(Math.random() * 3);
-    for (let i = 0; i < cups; i++) {
-      const h = 0.24 + Math.random() * 0.24;
-      const top = 0.11 + Math.random() * 0.05;
-      const bottom = top * 0.45;
-      const a = (i / cups) * Math.PI * 2 + Math.random() * 0.35;
-      const cup = new THREE.Group();
-      cup.position.set(Math.cos(a) * 0.13, h / 2, Math.sin(a) * 0.13);
-      cup.rotation.z = Math.cos(a) * 0.18;
-      cup.rotation.x = -Math.sin(a) * 0.18;
-      const wall = new THREE.Mesh(new THREE.CylinderGeometry(top, bottom, h, 8, 1, true), mat);
-      wall.castShadow = true;
-      cup.add(wall);
-      const lip = new THREE.Mesh(new THREE.TorusGeometry(top * 0.92, 0.014, 5, 18), mat);
-      lip.rotation.x = Math.PI / 2;
-      lip.position.y = h / 2;
-      cup.add(lip);
-      g.add(cup);
+  const group = new THREE.Group();
+  const rose = new THREE.Color(biome.accent).offsetHSL(-0.055, -0.04, 0);
+  const plum = rose.clone().offsetHSL(-0.045, 0, -0.26);
+  const mat = pooled("cupcoral.mat", () =>
+    new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.55, side: THREE.DoubleSide })
+  );
+  const walls = batch(group, mat, true);
+  const lips = batch(group, mat, false);
+  const count = 3 + Math.floor(Math.random() * 3);
+  for (let i = 0; i < count; i++) {
+    const h = 0.24 + Math.random() * 0.24;
+    const r = 0.11 + Math.random() * 0.05;
+    const a = (i / count) * Math.PI * 2 + Math.random() * 0.35;
+    skipFloraUUIDs(1); // former cup group
+    const frame = new THREE.Matrix4().makeRotationY(-a)
+      .multiply(new THREE.Matrix4().makeRotationZ(-0.25))
+      .setPosition(Math.cos(a) * 0.115, 0, Math.sin(a) * 0.115);
+    const profile = [
+      [0.44, -0.06], [0.59, 0.5], [1, 1], [0.82, 0.97], [0.48, 0.63], [0, 0.56],
+    ];
+    const wall = new THREE.LatheGeometry(profile.map(([x, y]) => new THREE.Vector2(x * r, y * h)), 8);
+    tint(wall, plum, rose);
+    const colors = wall.attributes.color;
+    for (let v = 0; v < colors.count; v++) {
+      if (v % profile.length >= 4) colors.setXYZ(v, plum.r, plum.g, plum.b);
     }
-    return g;
+    walls.add(wall.applyMatrix4(frame));
+    const lip = new THREE.TorusGeometry(r * 0.92, 0.022, 4, 8).rotateX(Math.PI / 2);
+    lips.add(tint(lip, rose, cream).translate(0, h, 0).applyMatrix4(frame));
+  }
+  walls.finish();
+  lips.finish();
+  return group;
 }

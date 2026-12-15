@@ -5,7 +5,7 @@ import {
   makeMushroomCapPBRMaterial,
   makeMushroomUndersideMaterial,
 } from "../pbr.js";
-import { addCapsuleNeedles, pooled, applyLeafPlateWind, applyLeafPlateGradient, applyDandylionHeadWind, makeInstancedLeafBatch, shouldCastMicroFloraShadow, getDandylionFloraPalette, makeMushroomStemGeometry, makeMushroomUndersideGeometry, enableMushroomCapShadowUnderside, addGroveMushroomFamily } from "./_shared.js";
+import { addCapsuleNeedles, skipFloraUUIDs, pooled, applyLeafPlateWind, applyLeafPlateGradient, applyDandylionHeadWind, makeInstancedLeafBatch, shouldCastMicroFloraShadow, getDandylionFloraPalette, makeMushroomStemGeometry, makeMushroomUndersideGeometry, enableMushroomCapShadowUnderside, addGroveMushroomFamily } from "./_shared.js";
 
 /**
  * Builds a dandylion flora specimen: a curved wind-swayable stem, a ring of
@@ -757,6 +757,7 @@ export function beachsucculent(biome) {
 export function berrybush(biome) {
     const g = new THREE.Group();
     const castMicroShadow = shouldCastMicroFloraShadow(biome);
+    const palette = biome.leafballTreePalette?.leaves ?? biome.ground;
 
     // --- Leaf plates (layered dome, like the leafball tree but smaller/bushy) ---
     const leafMats = [
@@ -764,7 +765,7 @@ export function berrybush(biome) {
         applyLeafPlateWind(
           applyLeafPlateGradient(
             new THREE.MeshStandardMaterial({
-              color: new THREE.Color(biome.ground[0]).lerp(new THREE.Color("#2a5e2e"), 0.25),
+              color: new THREE.Color(palette[0]).multiplyScalar(0.78),
               side: THREE.DoubleSide,
               flatShading: true,
               roughness: 0.82,
@@ -778,7 +779,7 @@ export function berrybush(biome) {
         applyLeafPlateWind(
           applyLeafPlateGradient(
             new THREE.MeshStandardMaterial({
-              color: new THREE.Color(biome.ground[1]).lerp(new THREE.Color("#5aad4a"), 0.28),
+              color: new THREE.Color(palette[1]),
               side: THREE.DoubleSide,
               flatShading: true,
               roughness: 0.78,
@@ -792,7 +793,7 @@ export function berrybush(biome) {
         applyLeafPlateWind(
           applyLeafPlateGradient(
             new THREE.MeshStandardMaterial({
-              color: new THREE.Color(biome.ground[1]).lerp(new THREE.Color("#72c462"), 0.18),
+              color: new THREE.Color(palette[1]).lerp(new THREE.Color(palette[2]), 0.60),
               side: THREE.DoubleSide,
               flatShading: true,
               roughness: 0.82,
@@ -935,15 +936,10 @@ export function berrybush(biome) {
       });
     }
 
-    // Instanced leaf batches
-    for (let i = 0; i < leafBuckets.length; i++) {
-      const outline = makeInstancedLeafBatch(leafOutlineGeo, leafOutlineMat, leafBuckets[i]);
-      if (outline) {
-        outline.castShadow = false;
-        outline.renderOrder = -1;
-        g.add(outline);
-      }
-    }
+    const outline = makeInstancedLeafBatch(leafOutlineGeo, leafOutlineMat, leafBuckets.flat(), false);
+    skipFloraUUIDs(leafBuckets.length - 1);
+    outline.renderOrder = -1;
+    g.add(outline);
     for (let i = 0; i < leafBuckets.length; i++) {
       const leaves = makeInstancedLeafBatch(leafGeo, leafMats[i], leafBuckets[i], castMicroShadow);
       if (leaves) g.add(leaves);
@@ -967,11 +963,25 @@ export function berrybush(biome) {
     const berryMat = pooled("berrybush.berry.mat." + berryVariant.color, () =>
       new THREE.MeshStandardMaterial({
         color: berryBaseColor,
+        vertexColors: true,
         roughness: 0.18,
         metalness: 0.05,
       })
     );
-    const berryGeo = pooled("berrybush.berry.geo", () => new THREE.SphereGeometry(0.028, 8, 6));
+    const berryGeo = pooled("berrybush.berry.geo", () => {
+      const geo = new THREE.SphereGeometry(0.038, 8, 6);
+      const pos = geo.attributes.position;
+      const colors = [];
+      for (let i = 0; i < pos.count; i++) {
+        const y = pos.getY(i) / 0.038;
+        if (y > 0.99) pos.setY(i, 0.026);
+        const light = y > 0.99 ? 0.25 : 0.93 + y * 0.44;
+        colors.push(light, light, light * (1 - y * 0.22));
+      }
+      geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+      geo.computeVertexNormals();
+      return geo;
+    });
 
     // Place berries on the dome surface so they poke out between leaves.
     // Reject placements that overlap an existing berry (min center-to-center gap).
@@ -979,6 +989,7 @@ export function berrybush(biome) {
     const berryR = 0.37; // just outside the leaf shell so berries read on the surface
     const minBerryGap = 0.15; // minimum distance between berry centers
     const berryPositions = [];
+    let berries;
     for (let i = 0; i < berryCount; i++) {
       const a = Math.random() * Math.PI * 2;
       const elev = 0.1 + Math.random() * 1.47;
@@ -993,12 +1004,16 @@ export function berrybush(biome) {
       );
       if (tooClose) continue;
       berryPositions.push({ x: bx, y: by, z: bz });
-      const berry = new THREE.Mesh(berryGeo, berryMat);
-      berry.position.set(bx, by, bz);
+      // Each accepted fruit consumed a mesh UUID before its size roll.
+      if (berries) skipFloraUUIDs(1);
+      else berries = new THREE.InstancedMesh(berryGeo, berryMat, berryCount);
       const bs = 0.85 + Math.random() * 0.20;
-      berry.scale.setScalar(bs);
-      berry.castShadow = castMicroShadow;
-      g.add(berry);
+      matrix.makeScale(bs, bs, bs).setPosition(bx, by, bz);
+      berries.setMatrixAt(berryPositions.length - 1, matrix);
     }
+    berries.count = berryPositions.length;
+    berries.castShadow = castMicroShadow;
+    berries.computeBoundingSphere();
+    g.add(berries);
     return g;
 }

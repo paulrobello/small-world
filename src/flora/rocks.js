@@ -4,7 +4,27 @@ import {
   makePlainRockPBRMaterial,
   makeStonePBRMaterial,
 } from "../pbr.js";
-import { pooled, addPillarSurfaceMarks, makePlainRockGeometry } from "./_shared.js";
+import { pooled, addPillarSurfaceMarks, makePlainRockGeometry, joinFloraParts, skipFloraUUIDs } from "./_shared.js";
+
+/**
+ * Bake a shaded foot and sun-bleached crown into each stone before joining it.
+ * @param {THREE.BufferGeometry} geo
+ * @param {THREE.Color} tint
+ * @param {number} radius
+ */
+function shadeStone(geo, tint, radius) {
+  const p = geo.attributes.position;
+  const colors = new THREE.BufferAttribute(new Float32Array(p.count * 3), 3);
+  const crown = tint.clone().lerp(new THREE.Color("#ffefd2"), 0.14);
+  const color = new THREE.Color();
+  for (let i = 0; i < p.count; i++) {
+    const height = (p.getY(i) + 0.12 * p.getX(i) - 0.08 * p.getZ(i)) / radius;
+    const light = 0.65 + 0.35 * THREE.MathUtils.smoothstep(height, -0.24, 0.34);
+    color.copy(tint).lerp(crown, THREE.MathUtils.smoothstep(height, 0.38, 0.68)).multiplyScalar(light);
+    colors.setXYZ(i, color.r, color.g, color.b);
+  }
+  geo.setAttribute("color", colors);
+}
 
 /**
  * Builds a small boulder with 2 chipped "shoulder" fragments clustered around it.
@@ -22,10 +42,14 @@ export function rock(biome) {
     );
     const mat = makePlainRockPBRMaterial({
       color: baseCol,
+      vertexColors: true,
       flatShading: true,
       roughness: 1,
     });
+    mat.color.setScalar(1);
     const mesh = new THREE.Mesh(makePlainRockGeometry(r), mat);
+    shadeStone(mesh.geometry, baseCol, r);
+    const parts = [mesh.geometry];
     mesh.castShadow = true;
     g.add(mesh);
 
@@ -35,20 +59,14 @@ export function rock(biome) {
       const a = shoulderPhase + i * Math.PI * 0.82;
       const chipRadius = r * (0.46 + Math.random() * 0.18);
       const chipColor = baseCol.clone().offsetHSL(0, -0.02, -0.03 + Math.random() * 0.08);
-      const chip = new THREE.Mesh(
-        makePlainRockGeometry(chipRadius, { shoulder: true }),
-        makePlainRockPBRMaterial({
-          color: chipColor,
-          flatShading: true,
-          roughness: 1,
-        })
-      );
-      chip.position.set(Math.cos(a) * r * 0.74, -r * 0.14, Math.sin(a) * r * 0.62);
-      chip.rotation.y = a + Math.PI * (0.25 + Math.random() * 0.5);
-      chip.castShadow = true;
-      g.add(chip);
+      const chip = makePlainRockGeometry(chipRadius, { shoulder: true });
+      skipFloraUUIDs(2); // Former chip material and mesh.
+      shadeStone(chip, chipColor, chipRadius);
+      chip.rotateY(a + Math.PI * (0.25 + Math.random() * 0.5));
+      chip.translate(Math.cos(a) * r * 0.74, -r * 0.14, Math.sin(a) * r * 0.62);
+      parts.push(chip);
     }
-
+    mesh.geometry = joinFloraParts(parts);
     return g;
 }
 /**
@@ -194,41 +212,35 @@ export function archstone(biome) {
       flatShading: true,
       roughness: 1,
     });
+    const parts = [];
     // two short pillars
     const pillarH = 0.7 + Math.random() * 0.2;
     const gap = 0.55;
     for (const sign of [-1, 1]) {
-      const p = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.14, 0.16, pillarH, 7),
-        mat
-      );
-      p.position.set(sign * gap, pillarH / 2, 0);
-      p.castShadow = true;
-      g.add(p);
+      const column = new THREE.CylinderGeometry(0.14, 0.16, pillarH, 7);
+      skipFloraUUIDs(1);
+      parts.push(column.translate(sign * gap, pillarH / 2, 0));
     }
     // curved arch — partial torus
     const arc = new THREE.Mesh(
       new THREE.TorusGeometry(gap, 0.11, 5, 10, Math.PI),
       mat
     );
-    arc.position.y = pillarH;
-    arc.rotation.z = 0;
+    parts.push(arc.geometry.translate(0, pillarH, 0));
     arc.castShadow = true;
     g.add(arc);
     // crumbled keystone or missing chunk — break the arch occasionally
     if (Math.random() < 0.5) {
-      const fragment = new THREE.Mesh(
-        jitterGeo(new THREE.IcosahedronGeometry(0.18, 0), 0.06, { sphericalUvs: true }),
-        mat
-      );
-      fragment.position.set(
+      const fragment = jitterGeo(new THREE.IcosahedronGeometry(0.18, 0), 0.06, { sphericalUvs: true });
+      skipFloraUUIDs(1);
+      fragment.scale(1, 0.5, 1);
+      fragment.translate(
         (Math.random() - 0.5) * 0.4,
         0.05,
         (Math.random() - 0.5) * 0.3
       );
-      fragment.scale.y = 0.5;
-      fragment.castShadow = true;
-      g.add(fragment);
+      parts.push(fragment);
     }
+    arc.geometry = joinFloraParts(parts);
     return g;
 }

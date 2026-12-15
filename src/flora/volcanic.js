@@ -230,14 +230,15 @@ export function lavafissure(biome) {
           varying float vHeat;
           ${GLSL_HASH_FLOAT}
           void main() {
-            float edge = smoothstep(0.62, 0.92, vAcross);
+            float crust = 0.50 + 0.22 * vHeat;
+            float edge = smoothstep(crust, 0.92, vAcross);
             float redBand = smoothstep(0.0084375, 0.285, vAcross);
-            float coreMask = 1.0 - smoothstep(0.00625, 0.01875, vAcross);
+            float coreMask = 1.0 - smoothstep(0.01, 0.10, vAcross);
             float flicker = 0.82 + 0.18 * hash(floor(vAlong * 34.0) + vHeat * 19.0);
             vec3 redGlow = uLava * vec3(0.95, 0.28, 0.16);
             vec3 lava = mix(uCore, redGlow * flicker, redBand);
-            vec3 col = mix(lava, uRim, edge);
-            float alpha = smoothstep(1.0, 0.92, vAcross);
+            vec3 col = mix(lava, uRim, edge) + uCore * coreMask * (0.28 + 0.55 * vHeat);
+            float alpha = 1.0 - smoothstep(0.92, 1.0, vAcross);
             gl_FragColor = vec4(col, alpha);
           }
         `,
@@ -262,7 +263,7 @@ export function lavafissure(biome) {
       });
     }
 
-    const across = [-1, -0.72, -0.38, -0.14, 0, 0.14, 0.38, 0.72, 1];
+    const across = [-1, -0.5, 0, 0.5, 1];
     const positions = [];
     const acrossAttr = [];
     const alongAttr = [];
@@ -333,7 +334,8 @@ export function obsidianglass() {
     const g = new THREE.Group();
     const glassGeo = pooled("obsidianglass.fin.geo", () => {
       const geo = new THREE.ConeGeometry(0.22, 1, 5, 1);
-      geo.scale(0.74, 1, 0.14);
+      geo.scale(0.74, 1, 0.23);
+      geo.applyMatrix4(new THREE.Matrix4().makeShear(0, 0, 0.055, 0, 0, 0));
       geo.translate(0, 0.5, 0);
       return geo;
     });
@@ -352,20 +354,26 @@ export function obsidianglass() {
       })
     );
     const fins = 5 + Math.floor(Math.random() * 3);
+    const matrix = new THREE.Matrix4();
+    const rotation = new THREE.Euler(0, 0, 0, "YXZ");
+    const scale = new THREE.Vector3();
+    let cluster;
     for (let i = 0; i < fins; i++) {
       const a = (i / fins) * Math.PI * 2 + Math.random() * 0.34;
       const height = 0.42 + Math.random() * 0.78;
       const off = 0.03 + Math.random() * 0.22;
-      const fin = new THREE.Mesh(glassGeo, glassMat);
-      fin.position.set(Math.cos(a) * off, 0.015, Math.sin(a) * off);
-      fin.scale.set(0.55 + Math.random() * 0.34, height, 0.72 + Math.random() * 0.28);
-      fin.rotation.order = "YXZ";
-      fin.rotation.y = a + Math.PI * 0.5;
-      fin.rotation.x = -Math.sin(a) * (0.18 + Math.random() * 0.24);
-      fin.rotation.z = Math.cos(a) * (0.18 + Math.random() * 0.28);
-      fin.castShadow = true;
-      g.add(fin);
+      if (i === 0) cluster = new THREE.InstancedMesh(glassGeo, glassMat, fins);
+      else skipFloraUUIDs(1);
+      scale.set(0.55 + Math.random() * 0.34, height, 0.72 + Math.random() * 0.28);
+      rotation.y = a + Math.PI * 0.5;
+      rotation.x = -Math.sin(a) * (0.18 + Math.random() * 0.24);
+      rotation.z = Math.cos(a) * (0.18 + Math.random() * 0.28);
+      matrix.makeRotationFromEuler(rotation).scale(scale);
+      matrix.setPosition(Math.cos(a) * off, 0.015, Math.sin(a) * off);
+      cluster.setMatrixAt(i, matrix);
     }
+    cluster.castShadow = true;
+    g.add(cluster);
     const base = new THREE.Mesh(
       pooled("obsidianglass.base.geo", () => jitterGeo(new THREE.IcosahedronGeometry(0.22, 0), 0.05)),
       glassMat
@@ -379,6 +387,33 @@ export function obsidianglass() {
     return g;
 }
 /**
+ * @param {THREE.Color} ember
+ * @returns {THREE.BufferGeometry}
+ */
+function shardGeometry(ember) {
+  let cached = true;
+  const geometry = pooled("obsidianshard.geo", () => {
+    cached = false;
+    const geo = new THREE.IcosahedronGeometry(1, 0);
+    const p = geo.attributes.position;
+    const colors = new THREE.BufferAttribute(new Float32Array(p.count * 3), 3);
+    const dark = new THREE.Color("#20182e");
+    const tip = new THREE.Color("#766391");
+    const foot = ember.clone().multiplyScalar(0.64);
+    const color = new THREE.Color();
+    for (let j = 0; j < p.count; j++) {
+      const y = p.getY(j);
+      color.copy(dark).lerp(y > 0 ? tip : foot, y * y);
+      colors.setXYZ(j, color.r, color.g, color.b);
+    }
+    geo.setAttribute("color", colors);
+    return geo;
+  });
+  if (cached) skipFloraUUIDs(1);
+  return geometry;
+}
+
+/**
  * Builds a cluster of 3-5 tall emissive-glass shards (bloom-enrolled) with a warm
  * additive halo near the base reading as crack-light.
  * Registered in `FLORA_BUILDERS` under the `"obsidianshard"` key.
@@ -390,34 +425,39 @@ export function obsidianshard(biome) {
     const ember = new THREE.Color(biome.accent);
     const glassMat = pooled("obsidianshard.glass.mat", () =>
       new THREE.MeshStandardMaterial({
-        color: new THREE.Color("#0d0a14"),
-        emissive: ember.clone().multiplyScalar(0.18),
+        vertexColors: true,
+        emissive: ember.clone().multiplyScalar(0.12),
         flatShading: true,
         roughness: 0.25,
         metalness: 0.35,
       })
     );
     const shards = 3 + Math.floor(Math.random() * 3); // 3–5
+    const matrix = new THREE.Matrix4();
+    const rotation = new THREE.Euler();
+    const scale = new THREE.Vector3();
+    let cluster;
     for (let i = 0; i < shards; i++) {
       const r = 0.1 + Math.random() * 0.13;
-      const shard = new THREE.Mesh(
-        new THREE.IcosahedronGeometry(r, 0),
-        glassMat
-      );
+      if (i === 0) {
+        const geo = shardGeometry(ember);
+        cluster = new THREE.InstancedMesh(geo, glassMat, shards);
+      } else {
+        skipFloraUUIDs(2);
+      }
       const a = (i / shards) * Math.PI * 2 + Math.random() * 0.4;
       const off = 0.04 + Math.random() * 0.1;
-      shard.position.set(
-        Math.cos(a) * off,
-        r * (0.85 + Math.random() * 1.5),
-        Math.sin(a) * off
-      );
-      shard.scale.set(0.5, 1.6 + Math.random() * 0.8, 0.5);
-      shard.rotation.y = Math.random() * Math.PI * 2;
-      shard.rotation.z = (Math.random() - 0.5) * 0.4;
-      shard.castShadow = true;
-      shard.layers.enable(BLOOM_LAYER);
-      g.add(shard);
+      const y = r * (0.85 + Math.random() * 1.5);
+      scale.set(r * 0.5, r * (1.6 + Math.random() * 0.8), r * 0.5);
+      rotation.y = Math.random() * Math.PI * 2;
+      rotation.z = (Math.random() - 0.5) * 0.4;
+      matrix.makeRotationFromEuler(rotation).scale(scale);
+      matrix.setPosition(Math.cos(a) * off, y, Math.sin(a) * off);
+      cluster.setMatrixAt(i, matrix);
     }
+    cluster.castShadow = true;
+    cluster.layers.enable(BLOOM_LAYER);
+    g.add(cluster);
     // warm halo near the base — small additive sphere reading as crack-light
     const haloGeo = pooled("obsidianshard.halo.geo", () => new THREE.IcosahedronGeometry(0.18, 1));
     const haloMat = pooled("obsidianshard.halo.mat", () =>
