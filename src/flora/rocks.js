@@ -101,28 +101,46 @@ export function limestonerock(biome) {
  * Registered in `FLORA_BUILDERS` under the `"skull"` key. Geometry/materials are
  * pulled from the shared per-regen pool (`pooled()` in `_shared.js`) since none of
  * its parameters depend on random rolls or the biome.
- * @returns {THREE.Group} Mesh-local group (skull dome + two eye sockets), no userData.
+ * @returns {THREE.Group} Mesh-local group (skull dome + paired sockets and nose), no userData.
  */
 export function skull() {
     const g = new THREE.Group();
     const mat = pooled("skull.mat", () =>
-      new THREE.MeshStandardMaterial({ color: "#f1ead8", roughness: 0.8 })
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 })
     );
-    const skullGeo = pooled("skull.geo", () => new THREE.SphereGeometry(0.18, 10, 8));
+    const skullGeo = pooled("skull.geo", () => {
+      const geo = new THREE.SphereGeometry(0.18, 10, 6);
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        if (p.getY(i) < 0) {
+          p.setX(i, p.getX(i) * 0.82);
+          p.setZ(i, p.getZ(i) + 0.022);
+        }
+      }
+      geo.computeVertexNormals();
+      shadeStone(geo, new THREE.Color("#f1ead8"), 0.18);
+      return geo;
+    });
     const skull = new THREE.Mesh(skullGeo, mat);
     skull.scale.set(1, 0.85, 1.1);
-    skull.position.y = 0.18;
+    skull.position.y = 0.15;
     skull.castShadow = true;
     g.add(skull);
     const eyeMat = pooled("skull.eye.mat", () =>
-      new THREE.MeshStandardMaterial({ color: "#1a1a1a" })
+      new THREE.MeshStandardMaterial({ color: "#493531", roughness: 1 })
     );
-    const eyeGeo = pooled("skull.eye.geo", () => new THREE.SphereGeometry(0.04, 6, 6));
-    [-0.06, 0.06].forEach((x) => {
-      const eye = new THREE.Mesh(eyeGeo, eyeMat);
-      eye.position.set(x, 0.2, 0.15);
-      g.add(eye);
-    });
+    const eyeGeo = pooled("skull.eye.geo", () => new THREE.SphereGeometry(1, 6, 4));
+    const sockets = new THREE.InstancedMesh(eyeGeo, eyeMat, 3);
+    skipFloraUUIDs(1); // Former second eye mesh.
+    const matrix = new THREE.Matrix4();
+    const scale = new THREE.Vector3(0.052, 0.055, 0.023);
+    for (const side of [-1, 1]) {
+      matrix.makeRotationY(side * 0.39).scale(scale).setPosition(side * 0.068, 0.16, 0.169);
+      sockets.setMatrixAt(side < 0 ? 0 : 1, matrix);
+    }
+    sockets.setMatrixAt(2, matrix.makeScale(0.019, 0.024, 0.016).setPosition(0, 0.105, 0.189));
+    g.add(sockets);
+    g.userData.mergedPreviewParts = 1;
     return g;
 }
 /**
@@ -146,14 +164,14 @@ export function pillar(biome) {
     const lichenCol = new THREE.Color(biome.ground[0]).offsetHSL(0, 0.05, 0.1);
     const stoneMat = makeStonePBRMaterial({
       color: stoneCol,
+      vertexColors: true,
       flatShading: true,
       roughness: 1,
     });
-    const lichenMat = makeStonePBRMaterial({
-      color: lichenCol,
-      flatShading: true,
-      roughness: 1,
-    });
+    stoneMat.color.setScalar(1);
+    skipFloraUUIDs(1); // Former lichen material.
+    const parts = [];
+    const marks = { points: [], colors: [] };
     const segments = 2 + Math.floor(Math.random() * 3); // 2–4 stacked drums
     const pillarHorizontalScale = biome.id === "desert" ? 1 + Math.random() : 1;
     let y = 0;
@@ -162,18 +180,27 @@ export function pillar(biome) {
       const r = (0.22 - i * 0.015) * pillarHorizontalScale;
       // lichen-tinted on the first segment ~half the time
       const useLichen = i === 0 && Math.random() < 0.5;
-      const drum = new THREE.Mesh(
-        new THREE.CylinderGeometry(r, r * 1.05, h, 7),
-        useLichen ? lichenMat : stoneMat
-      );
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.05, h, 6), stoneMat);
       drum.position.y = y + h / 2;
       drum.rotation.y = Math.random() * Math.PI * 2;
       drum.rotation.z = (Math.random() - 0.5) * 0.08;
-      drum.castShadow = true;
-      addPillarSurfaceMarks(drum, r, r * 1.05, h, useLichen ? lichenCol : stoneCol);
-      g.add(drum);
+      drum.updateMatrix();
+      const tint = useLichen ? lichenCol : stoneCol;
+      addPillarSurfaceMarks(drum, tint, marks);
+      if (i < segments - 1) skipFloraUUIDs(3); // Former per-drum line, geometry and material.
+      shadeStone(drum.geometry, tint, h);
+      parts.push(drum.geometry.applyMatrix4(drum.matrix));
+      if (!i) g.add(drum);
       y += h - 0.02;
     }
+    const scratches = new THREE.LineSegments(
+      new THREE.BufferGeometry()
+        .setAttribute("position", new THREE.Float32BufferAttribute(marks.points, 3))
+        .setAttribute("color", new THREE.Float32BufferAttribute(marks.colors, 3)),
+      new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.42, depthWrite: false })
+    );
+    scratches.renderOrder = 1;
+    g.add(scratches);
     let capTopY = y;
     const capRadius = 0.22 * 1.1 * pillarHorizontalScale;
     // broken cap — jittered chunk
@@ -185,10 +212,17 @@ export function pillar(biome) {
       cap.position.y = y + 0.1;
       cap.scale.set(1.1 * pillarHorizontalScale, 0.5, 1.1 * pillarHorizontalScale);
       cap.rotation.y = Math.random() * Math.PI * 2;
-      cap.castShadow = true;
-      g.add(cap);
+      cap.updateMatrix();
+      shadeStone(cap.geometry, stoneCol, 0.22);
+      parts.push(cap.geometry.applyMatrix4(cap.matrix));
       capTopY = cap.position.y + 0.22 * cap.scale.y;
     }
+    const column = g.children[0];
+    g.userData.mergedPreviewParts = (parts.length - 1) + (segments - 1);
+    column.geometry = joinFloraParts(parts);
+    column.position.setScalar(0);
+    column.rotation.set(0, 0, 0);
+    column.castShadow = true;
     g.userData.capTopY = capTopY;
     g.userData.nestHostRadius = capRadius;
     return g;

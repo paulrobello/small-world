@@ -13,7 +13,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import * as THREE from 'three';
 
 installHeadlessGlobals();
-const { createBiomePortal, updatePortalPreview } = await import('../src/portal.js');
+const { createBiomePortal, updatePortalPreview, updatePortalPreviewSettings } = await import('../src/portal.js');
 const { BIOMES } = await import('../src/biomes.js');
 
 {
@@ -32,6 +32,22 @@ const { BIOMES } = await import('../src/biomes.js');
   assert.equal(portal.group.position.x, x);
   assert.equal(portal.group.position.z, z);
   assert.equal(portal.group.rotation.y, heading);
+
+  const frame = portal.ring.geometry;
+  assert.equal(portal.group.children.length, 2, 'frame inlays should not add draw objects.');
+  assert.ok(frame.index.count / 3 <= 1152, 'keep the frame below the original 1,728 triangles.');
+  assert.equal(portal.ring.material.vertexColors, true);
+  assert.equal(frame.attributes.color.count, frame.attributes.position.count);
+  assert.ok(new Set(frame.attributes.color.array).size > 3, 'frame should use multiple inlay colors.');
+  portal.group.updateMatrixWorld(true);
+  for (const side of [1, -1]) {
+    const direction = new THREE.Vector3(0, 0, -side).applyQuaternion(portal.group.quaternion);
+    for (const [offset, expected] of [[0, portal.view], [1.48, portal.ring]]) {
+      const origin = portal.group.localToWorld(new THREE.Vector3(offset, 0, 3 * side));
+      const [hit] = new THREE.Raycaster(origin, direction).intersectObject(portal.group);
+      assert.equal(hit?.object, expected, 'the frame and opening should both be pickable from either side.');
+    }
+  }
 
   // Render targets exist and share a headless-LOWFX size (our stubbed
   // window is small/low-DPR, so LOWFX auto-detects true).
@@ -61,23 +77,39 @@ const { BIOMES } = await import('../src/biomes.js');
   updatePortalPreview(portal, farRenderer, farCamera, 2);
   assert.equal(renderCalls, 0, 'a portal far outside the active distance should never render its preview.');
 
-  // Throttling: a camera close enough to render should render once, then
-  // skip immediate re-renders until PORTAL_RENDER_INTERVAL_MS has elapsed.
-  let closeRenderCalls = 0;
+  const renderedFaces = [];
+  const previousTarget = {};
+  let activeTarget = previousTarget;
   const closeRenderer = {
-    getRenderTarget() { return null; },
-    setRenderTarget() {},
+    getRenderTarget() { return activeTarget; },
+    setRenderTarget(target) { activeTarget = target; },
     clear() {},
-    render() { closeRenderCalls += 1; },
+    render(scene, camera) {
+      assert.equal(scene, portal.previewScene);
+      const front = activeTarget === portal.frontRt;
+      assert.equal(activeTarget, front ? portal.frontRt : portal.backRt);
+      assert.equal(camera, front ? portal.previewFrontCamera : portal.previewBackCamera);
+      renderedFaces.push(front ? 'front' : 'back');
+    },
   };
   const closeCamera = new THREE.PerspectiveCamera();
   closeCamera.position.set(x, portal.group.position.y, z + 2);
   updatePortalPreview(portal, closeRenderer, closeCamera, 10);
-  assert.equal(closeRenderCalls, 2, 'a nearby portal should render both its front and back preview faces.');
+  assert.deepEqual(renderedFaces, ['front', 'back']);
   updatePortalPreview(portal, closeRenderer, closeCamera, 10.001);
-  assert.equal(closeRenderCalls, 2, 'a re-render within the throttle interval should be skipped.');
+  assert.equal(renderedFaces.length, 2, 'a re-render within the throttle interval should be skipped.');
   updatePortalPreview(portal, closeRenderer, closeCamera, 30);
-  assert.equal(closeRenderCalls, 4, 'a re-render after the throttle interval has elapsed should render again.');
+  assert.deepEqual(renderedFaces, ['front', 'back', 'front'], 'only the visible side needs a refresh.');
+  closeCamera.position.copy(portal.group.localToWorld(new THREE.Vector3(0, 0, -2)));
+  updatePortalPreview(portal, closeRenderer, closeCamera, 30.001);
+  assert.deepEqual(renderedFaces, ['front', 'back', 'front', 'back'], 'crossing bypasses the throttle.');
+  assert.equal(activeTarget, previousTarget);
+  renderedFaces.length = 0;
+  updatePortalPreviewSettings(portal, { portalPreviewFx: false, portalPreviewFlora: false });
+  updatePortalPreview(portal, closeRenderer, closeCamera, 30.002);
+  assert.deepEqual(renderedFaces, ['front', 'back'], 'settings invalidate both faces immediately.');
+  assert.equal(portal.view.material.uniforms.uFxStrength.value, 0);
+  assert.equal(activeTarget, previousTarget);
 }
 
 function installHeadlessGlobals() {
@@ -171,8 +203,8 @@ assert(
     && portalSource.includes('PortalView')
     && portalSource.includes('const PORTAL_GROUND_SINK = 0.18 + PORTAL_RING_RADIUS * 0.1')
     && portalSource.includes('group.position.set(x, y + PORTAL_RING_RADIUS - PORTAL_GROUND_SINK, z)')
-    && portalSource.includes('color: new THREE.Color(targetBiome.cliff).lerp(new THREE.Color(targetBiome.accent), 0.35)')
-    && portalSource.includes('emissive: new THREE.Color(targetBiome.accent).multiplyScalar(0.18)'),
+    && portalSource.includes('makePortalFrame(targetBiome)')
+    && portalSource.includes('emissive: new THREE.Color(targetBiome.accent)'),
   'portal.js should create a destination-palette render-target-backed portal ring and view, sunk into the ground.'
 );
 
@@ -192,7 +224,7 @@ assert(
 
 assert(
   portalSource.includes('const PORTAL_VIEW_RADIUS = PORTAL_RING_RADIUS - 0.04')
-    && portalSource.includes('smoothstep(0.86, 1.0, d)')
+    && portalSource.includes('smoothstep(0.78, 0.94, d)')
     && portalSource.includes('smoothstep(0.985, 1.0, d)'),
   'Portal view should overlap under the ring with only a narrow rim fade so the preview fills the opening.'
 );
@@ -216,7 +248,7 @@ assert(
 assert(
   portalSource.includes('tPortalFront')
     && portalSource.includes('tPortalBack')
-    && portalSource.includes('gl_FrontFacing ? frontCol : backCol')
+    && portalSource.includes('gl_FrontFacing ? texture2D(tPortalFront, warpedUv).rgb : texture2D(tPortalBack, backUv).rgb')
     && portalSource.includes('PORTAL_ARRIVAL_OFFSET')
     && portalSource.includes('function previewPortalEyeY(heightFn, x, z)')
     && portalSource.includes('return heightFn(x, z) + 1.9')

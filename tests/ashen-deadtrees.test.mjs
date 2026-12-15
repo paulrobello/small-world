@@ -70,8 +70,12 @@ assert(
 // Build a real deadtree group for the ashen biome and inspect the actual
 // meshes/material instead of grepping the builder's source text.
 const deadTreeGroup = withIsolatedFloraPool(() => FLORA_BUILDERS.deadtree(ashen));
-const deadTreeMeshes = deadTreeGroup.children.filter((child) => child.isMesh);
-assert.equal(deadTreeMeshes.length, 5, 'Dead tree should build one trunk plus four branch meshes.');
+const deadTreeMeshes = [];
+deadTreeGroup.traverse(child => { if (child.isMesh) deadTreeMeshes.push(child); });
+assert.equal(deadTreeMeshes.length, 2, 'Dead tree should render a trunk and one branch batch.');
+const branches = deadTreeMeshes.find(mesh => mesh.isInstancedMesh);
+assert.equal(branches?.count, 4, 'Each dead tree should still have four splayed branches.');
+assert.equal(branches.parent, deadTreeMeshes[0], 'Branches must follow the trunk lean.');
 
 const trunkMat = deadTreeMeshes[0].material;
 assert(

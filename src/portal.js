@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { DENSITY_BASE, disposeGroup, state } from "./state.js";
 import { makeHeightFn, pickGroundPoint, pickLayout } from "./terrain.js";
 import { FLORA_BUILDERS, withIsolatedFloraPool } from "./flora.js";
+import { skipFloraUUIDs } from "./flora/_shared.js";
 import { makeCreature, withIsolatedCreaturePool } from "./fauna.js";
 import { makeGrassField } from "./grass.js";
 import { makeSkyDome, makeMountainBackdrop, makeCloudLayer } from "./sky.js";
@@ -395,12 +396,39 @@ function withPreviewWorldState(targetBiome, layout, heightFn, fn) {
   }
 }
 
-function makePortalMaterial(frontTexture, backTexture, settings) {
+/** @param {Object} biome Destination palette for the enamel and raised clasps. */
+function makePortalFrame(biome) {
+  const geometry = new THREE.TorusGeometry(PORTAL_RING_RADIUS, 0.13, 8, 72);
+  const { position, normal, uv } = geometry.attributes;
+  const colors = new THREE.BufferAttribute(new Float32Array(position.count * 3), 3);
+  const shadow = new THREE.Color(biome.cliff).multiplyScalar(0.42);
+  const enamel = new THREE.Color(biome.accent).lerp(shadow, 0.32);
+  const gold = new THREE.Color("#edb164");
+  const pearl = new THREE.Color("#fff0bb");
+  // Mirror the bevels across the portal plane so both approaches see the inlay.
+  const bands = [shadow, enamel, shadow, gold, pearl, gold, shadow, enamel, shadow];
+  for (let i = 0; i < position.count; i++) {
+    const row = Math.round(uv.getY(i) * 8);
+    const clasp = Math.round(uv.getX(i) * 72) % 9 === 0;
+    const color = clasp ? (row % 2 ? gold : pearl) : bands[row];
+    colors.setXYZ(i, color.r, color.g, color.b);
+    if (clasp) {
+      position.setXYZ(i,
+        position.getX(i) + normal.getX(i) * 0.045,
+        position.getY(i) + normal.getY(i) * 0.045,
+        position.getZ(i) + normal.getZ(i) * 0.045);
+    }
+  }
+  geometry.setAttribute("color", colors);
+  return geometry;
+}
+
+function makePortalMaterial(frontTexture, backTexture, settings, targetBiome) {
   return new THREE.ShaderMaterial({
     uniforms: {
       tPortalFront: { value: frontTexture },
       tPortalBack: { value: backTexture },
-      uEdgeColor: { value: new THREE.Color("#f6e7ff") },
+      uEdgeColor: { value: new THREE.Color(targetBiome.accent).lerp(new THREE.Color("#fff4db"), 0.58) },
       uTime: { value: 0 },
       uDistortStrength: { value: LOWFX ? 0.00675 : 0.01125 },
       uFxStrength: { value: settings.portalPreviewFx ? 1 : 0 },
@@ -430,7 +458,7 @@ function makePortalMaterial(frontTexture, backTexture, settings) {
         float angle = atan(p.y, p.x);
         float radialWave = sin(d * 22.0 - uTime * 2.8);
         float swirlWave = sin(angle * 7.0 + d * 8.0 + uTime * 1.7);
-        float rippleMask = smoothstep(0.06, 0.42, d) * (1.0 - smoothstep(0.94, 1.0, d));
+        float rippleMask = smoothstep(0.32, 0.84, d) * (1.0 - smoothstep(0.94, 1.0, d));
         vec2 radialDir = p / max(d, 0.001);
         vec2 tangentDir = vec2(-radialDir.y, radialDir.x);
         vec2 warpedUv = vUv
@@ -438,13 +466,13 @@ function makePortalMaterial(frontTexture, backTexture, settings) {
           + tangentDir * swirlWave * uDistortStrength * 0.42 * rippleMask * uFxStrength;
         warpedUv = clamp(warpedUv, vec2(0.001), vec2(0.999));
         vec2 backUv = vec2(1.0 - warpedUv.x, warpedUv.y);
-        vec3 frontCol = texture2D(tPortalFront, warpedUv).rgb;
-        vec3 backCol = texture2D(tPortalBack, backUv).rgb;
-        vec3 col = gl_FrontFacing ? frontCol : backCol;
+        vec3 col = gl_FrontFacing ? texture2D(tPortalFront, warpedUv).rgb : texture2D(tPortalBack, backUv).rgb;
         col += (radialWave * 0.5 + 0.5) * 0.035 * rippleMask * uFxStrength;
-        float rim = smoothstep(0.86, 1.0, d);
+        float rim = smoothstep(0.78, 0.94, d);
+        float glint = smoothstep(0.50, 1.0, swirlWave) * smoothstep(0.85, 0.92, d);
         float alpha = 1.0 - smoothstep(0.985, 1.0, d);
-        col = mix(col, uEdgeColor, rim * 0.18 * uFxStrength);
+        col = mix(col, uEdgeColor, rim * 0.36 * uFxStrength);
+        col += uEdgeColor * glint * 0.55 * uFxStrength;
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -542,6 +570,9 @@ function makePreviewFlora(targetBiome, rng, heightFn, layout, portalAnchor) {
       const builder = FLORA_BUILDERS[kind] ?? FLORA_BUILDERS.rock;
       const original = builder(targetBiome);
       const obj = clonePreviewObjectUnique(original);
+      // Each removed clone consumed five UUIDs from the source world's seed:
+      // the object, its default geometry/material and their unique replacements.
+      skipFloraUUIDs(5 * (original.userData.mergedPreviewParts ?? 0));
       disposeUnpooledPreviewOriginal(original, pool);
       obj.position.set(p.x, makePreviewFloraGroundY(kind, scaleMul, p.x, p.z, heightFn), p.z);
       obj.rotation.y = rng() * Math.PI * 2;
@@ -713,12 +744,12 @@ export function createBiomePortal({
   group.userData.portal = { sourceBiome: sourceBiome.id, targetBiome: targetBiome.id };
 
   const ringMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(targetBiome.cliff).lerp(new THREE.Color(targetBiome.accent), 0.35),
-    emissive: new THREE.Color(targetBiome.accent).multiplyScalar(0.18),
-    roughness: 0.62,
-    metalness: 0.08,
+    vertexColors: true,
+    emissive: new THREE.Color(targetBiome.accent).multiplyScalar(0.055),
+    roughness: 0.42,
+    metalness: 0.18,
   });
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(PORTAL_RING_RADIUS, 0.13, 12, 72), ringMat);
+  const ring = new THREE.Mesh(makePortalFrame(targetBiome), ringMat);
   ring.name = "PortalRing";
   ring.castShadow = true;
   ring.receiveShadow = true;
@@ -726,7 +757,7 @@ export function createBiomePortal({
 
   const view = new THREE.Mesh(
     new THREE.CircleGeometry(PORTAL_VIEW_RADIUS, 72),
-    makePortalMaterial(frontRt.texture, backRt.texture, settings)
+    makePortalMaterial(frontRt.texture, backRt.texture, settings, targetBiome)
   );
   view.name = "PortalView";
   view.position.z = 0.018;
@@ -747,6 +778,7 @@ export function createBiomePortal({
     targetSeed,
     previewSettings: settings,
     lastRenderAt: -Infinity,
+    lastRenderFront: null,
     blocker: {
       kind: "portal",
       x,
@@ -766,10 +798,12 @@ export function createBiomePortal({
   };
 }
 
+const previewCameraLocal = new THREE.Vector3();
+
 /**
- * Re-render a portal's front/back preview render targets from its
- * reconstructed destination scene, throttled to `PORTAL_RENDER_INTERVAL_MS`
- * and skipped entirely beyond `PORTAL_ACTIVE_DISTANCE` from the camera.
+ * Initialize both targets, then refresh the visible face on its timer or
+ * immediately when crossing the plane. Beyond the active distance both
+ * sides keep their last preview.
  *
  * @param {Object} portal - portal instance
  * @param {THREE.WebGLRenderer} renderer - renderer to render the preview scenes with
@@ -781,18 +815,25 @@ export function updatePortalPreview(portal, renderer, camera, nowSeconds = 0) {
   portal.view.material.uniforms.uTime.value = nowSeconds;
   if (camera.position.distanceTo(portal.group.position) > PORTAL_ACTIVE_DISTANCE) return;
   const nowMs = nowSeconds * 1000;
-  if (nowMs - portal.lastRenderAt < PORTAL_RENDER_INTERVAL_MS) return;
+  const front = portal.view.worldToLocal(previewCameraLocal.copy(camera.position)).z >= 0;
+  if (front === portal.lastRenderFront && nowMs - portal.lastRenderAt < PORTAL_RENDER_INTERVAL_MS) return;
+  const initialize = portal.lastRenderAt === -Infinity;
   portal.lastRenderAt = nowMs;
-  syncPreviewProjectionToCamera(portal.previewFrontCamera, camera);
-  syncPreviewProjectionToCamera(portal.previewBackCamera, camera);
+  portal.lastRenderFront = front;
 
   const prevTarget = renderer.getRenderTarget();
-  renderer.setRenderTarget(portal.frontRt);
-  renderer.clear();
-  renderer.render(portal.previewScene, portal.previewFrontCamera);
-  renderer.setRenderTarget(portal.backRt);
-  renderer.clear();
-  renderer.render(portal.previewScene, portal.previewBackCamera);
+  if (initialize || front) {
+    syncPreviewProjectionToCamera(portal.previewFrontCamera, camera);
+    renderer.setRenderTarget(portal.frontRt);
+    renderer.clear();
+    renderer.render(portal.previewScene, portal.previewFrontCamera);
+  }
+  if (initialize || !front) {
+    syncPreviewProjectionToCamera(portal.previewBackCamera, camera);
+    renderer.setRenderTarget(portal.backRt);
+    renderer.clear();
+    renderer.render(portal.previewScene, portal.previewBackCamera);
+  }
   renderer.setRenderTarget(prevTarget);
 }
 

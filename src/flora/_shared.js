@@ -64,27 +64,26 @@ export function joinFloraParts(parts) {
 // capsule's surface, oriented along the outward normal — the shell-fur
 // approach we use for fuzzy creatures renders frosted square columns at
 // sparse densities, which reads as ice crystals rather than thin spikes.
-// One InstancedMesh per cactus part keeps the draw count down (a single
-// 3-arm cactus is at most 3 draws regardless of needle count).
 const NEEDLE_TIP_COLOR = new THREE.Color("#f5ead0");
 const NEEDLE_LENGTH = 0.085;
 const NEEDLE_DENSITY = 95; // needles per local-unit² of capsule surface area
 /**
- * Builds and parents an InstancedMesh of small cone "needles" scattered over
+ * Batches small cone needles scattered over
  * a capsule's surface (cactus body/arms). Needle count scales with capsule
  * surface area so thicker/longer capsules read proportionally spikier.
- * @param {THREE.Object3D} parent - capsule mesh to parent the needle instances to (mesh-local space).
+ * @param {THREE.Object3D} parent - capsule mesh in cactus group space.
  * @param {number} radius - capsule radius, local units.
  * @param {number} length - capsule cylinder run length (between hemispherical caps), local units.
- * @returns {THREE.InstancedMesh} the needle instance mesh, already added as a child of `parent`.
+ * @param {THREE.InstancedMesh} [batch] - body needles to extend with arm needles.
+ * @returns {THREE.InstancedMesh} one group-space batch for the cactus.
  */
-export function addCapsuleNeedles(parent, radius, length) {
+export function addCapsuleNeedles(parent, radius, length, batch) {
   // One needle geo + material are pooled per regen — disposeGroup runs on
   // state.world before resetFloraPool(), so the disposed cone gets re-built
   // by the pool factory on the next world. (A module-scoped singleton would
   // hand back a stale, already-disposed geometry handle.)
   const needleGeo = pooled("cactus.needle.geo", () => {
-    const g = new THREE.ConeGeometry(0.0112, NEEDLE_LENGTH, 4);
+    const g = new THREE.ConeGeometry(0.012, NEEDLE_LENGTH, 3, 1, true);
     g.translate(0, NEEDLE_LENGTH / 2, 0);
     return g;
   });
@@ -102,7 +101,16 @@ export function addCapsuleNeedles(parent, radius, length) {
   const capArea = 4 * Math.PI * radius * radius;
   const totalArea = cylArea + capArea;
   const count = Math.max(8, Math.round(totalArea * NEEDLE_DENSITY));
-  const inst = new THREE.InstancedMesh(needleGeo, needleMat, count);
+  const start = batch?.count ?? 0;
+  const inst = batch ?? new THREE.InstancedMesh(needleGeo, needleMat, count);
+  if (batch) {
+    skipFloraUUIDs(1); // Former arm needle mesh.
+    const matrices = new Float32Array((start + count) * 16);
+    matrices.set(inst.instanceMatrix.array);
+    inst.instanceMatrix = new THREE.InstancedBufferAttribute(matrices, 16);
+    inst.count += count;
+  }
+  parent.updateMatrix();
   inst.castShadow = false; // shadow per-needle would shimmer and is invisible at this scale
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
@@ -135,14 +143,12 @@ export function addCapsuleNeedles(parent, radius, length) {
     // Slight per-needle length jitter — uniform spikes would read mechanical.
     const sy = 0.65 + Math.random() * 0.7;
     scl.set(1, sy, 1);
-    m.compose(pos, q, scl);
-    inst.setMatrixAt(i, m);
+    // Bury the open base below the fluted surface, including between cap rings.
+    pos.addScaledVector(norm, -radius * 0.16);
+    m.compose(pos, q, scl).premultiply(parent.matrix);
+    inst.setMatrixAt(start + i, m);
   }
   inst.instanceMatrix.needsUpdate = true;
-  // Parent into the capsule mesh so needles inherit its world transform —
-  // body needles ride the body's y=0.6 offset, arm needles ride the arm's
-  // rotation.z without any extra bookkeeping.
-  parent.add(inst);
   return inst;
 }
 
@@ -889,21 +895,16 @@ export function addGroveMushroomFamily(group, biome, { radius = 0.44, count = 3,
 }
 
 /**
- * Adds a `THREE.LineSegments` overlay of random weathered scratch marks
- * across a pillar/drum mesh's faces, in a darkened variant of `baseColor`.
- * Purely decorative; adds the line mesh as a child of `drum`.
- * @param {THREE.Object3D} drum - pillar mesh to add the marks to (mesh-local space).
- * @param {number} topRadius - pillar radius at the top, local units.
- * @param {number} bottomRadius - pillar radius at the bottom, local units.
- * @param {number} height - pillar height, local units.
- * @param {THREE.Color} baseColor - pillar's base color; marks are a darkened offset of this.
- * @returns {void}
+ * Append a drum's weathering to the pillar's shared line batch.
+ * @param {THREE.Mesh} drum
+ * @param {THREE.Color} baseColor
+ * @param {{points: number[], colors: number[]}} batch
  */
-export function addPillarSurfaceMarks(drum, topRadius, bottomRadius, height, baseColor) {
-  const points = [];
+export function addPillarSurfaceMarks(drum, baseColor, batch) {
+  const { radiusTop: topRadius, radiusBottom: bottomRadius, height, radialSegments: sideCount } = drum.geometry.parameters;
+  const { points, colors } = batch;
   const markCount = 9 + Math.floor(Math.random() * 5);
   const scratchColor = baseColor.clone().offsetHSL(0, -0.05, -0.18);
-  const sideCount = 7;
   const facePad = 0.08;
 
   const pointOnFace = (face, sideT, y) => {
@@ -911,11 +912,11 @@ export function addPillarSurfaceMarks(drum, topRadius, bottomRadius, height, bas
     const radius = bottomRadius + (topRadius - bottomRadius) * yT;
     const a0 = (face / sideCount) * Math.PI * 2;
     const a1 = ((face + 1) / sideCount) * Math.PI * 2;
-    const p0 = new THREE.Vector3(Math.cos(a0) * radius, y, Math.sin(a0) * radius);
-    const p1 = new THREE.Vector3(Math.cos(a1) * radius, y, Math.sin(a1) * radius);
+    const p0 = new THREE.Vector3(Math.sin(a0) * radius, y, Math.cos(a0) * radius);
+    const p1 = new THREE.Vector3(Math.sin(a1) * radius, y, Math.cos(a1) * radius);
     const mid = (a0 + a1) * 0.5;
-    const normal = new THREE.Vector3(Math.cos(mid), 0, Math.sin(mid));
-    return p0.lerp(p1, sideT).addScaledVector(normal, 0.0015);
+    const normal = new THREE.Vector3(Math.sin(mid), 0, Math.cos(mid));
+    return p0.lerp(p1, sideT).addScaledVector(normal, 0.0015).applyMatrix4(drum.matrix);
   };
 
   for (let i = 0; i < markCount; i++) {
@@ -933,22 +934,14 @@ export function addPillarSurfaceMarks(drum, topRadius, bottomRadius, height, bas
       y += (vertical ? -1 : Math.random() < 0.5 ? -1 : 1) * yStep * (0.55 + Math.random() * 0.55);
       y = Math.max(-height * 0.43, Math.min(height * 0.43, y));
       const next = pointOnFace(face, sideT, y);
-      if (prev) points.push(prev.x, prev.y, prev.z, next.x, next.y, next.z);
+      if (prev) {
+        points.push(prev.x, prev.y, prev.z, next.x, next.y, next.z);
+        const { r, g, b } = scratchColor;
+        colors.push(r, g, b, r, g, b);
+      }
       prev = next;
     }
   }
-
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.Float32BufferAttribute(points, 3));
-  const material = new THREE.LineBasicMaterial({
-    color: scratchColor,
-    transparent: true,
-    opacity: 0.52,
-    depthWrite: false,
-  });
-  const marks = new THREE.LineSegments(geometry, material);
-  marks.renderOrder = 1;
-  drum.add(marks);
 }
 
 /**

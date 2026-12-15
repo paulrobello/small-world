@@ -10,6 +10,7 @@
 // (applyStaticShadowLod) are owned by another QA-009 agent and stay as
 // source-text checks.
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
 import { readFileSync } from 'node:fs';
 
 globalThis.__APP_VERSION__ = 'test';
@@ -17,7 +18,7 @@ globalThis.__APP_VERSION__ = 'test';
 const { BIOMES } = await import('../src/biomes.js');
 const { rendererPixelRatioCap, isMobileViewport } = await import('../src/lowfx.js');
 const { state } = await import('../src/state.js');
-const { CONTACT_SHADOW_LOD_DISTANCE, stepShadowDisks } = await import('../src/shadows.js');
+const { CONTACT_SHADOW_LOD_DISTANCE, makeShadowDisks, stepShadowDisks } = await import('../src/shadows.js');
 
 const mainSource = readFileSync(new URL('../main.js', import.meta.url), 'utf8');
 const uiSource = ["ui.js","ui/context.js","ui/constants.js","ui/storage.js","ui/settings-panel.js","ui/help-panel.js","ui/catalog-panel.js","ui/locator-panel.js","ui/first-person.js","ui/photo-mode.js","ui/input.js"].map((p) => readFileSync(new URL("../src/" + p, import.meta.url), "utf8")).join("\n");
@@ -48,45 +49,45 @@ delete globalThis.window;
 
 // --- stepShadowDisks contact-shadow LOD -------------------------------------
 
-function makeFakeDisks(cap) {
-  const matrices = new Array(cap).fill(null);
-  return {
-    userData: { capacity: cap, prevActive: cap },
-    setMatrixAt(i, m) {
-      matrices[i] = m.clone();
-    },
-    instanceMatrix: { needsUpdate: false },
-    matrices,
-  };
-}
-function isZeroScale(matrix) {
-  return matrix.elements[0] === 0 && matrix.elements[5] === 0 && matrix.elements[10] === 0;
-}
-
-const heightFn = () => 0;
+globalThis.document = {
+  createElement: () => ({
+    getContext: () => ({ createRadialGradient: () => ({ addColorStop() {} }), fillRect() {} }),
+  }),
+};
+const heightFn = (x, z) => 0.25 * x - 0.125 * z;
 state.creatures = [
-  { group: { visible: true, position: { x: 0, z: 0 } }, scale: 1, flies: false },
-  { group: { visible: true, position: { x: CONTACT_SHADOW_LOD_DISTANCE + 5, z: 0 } }, scale: 1, flies: false },
+  { group: { visible: true, position: { x: CONTACT_SHADOW_LOD_DISTANCE + 5, z: 0 } }, scale: 1 },
+  { group: { visible: true, position: { x: 2, z: 4 } }, scale: 1, _slopeCache: { gradientX: 0.25, gradientZ: -0.125 } },
 ];
 state.caterpillars = [];
-
-const focusedDisks = makeFakeDisks(4);
-stepShadowDisks(focusedDisks, heightFn, { x: 0, z: 0 });
-assert(
-  !isZeroScale(focusedDisks.matrices[0]),
-  'A creature within CONTACT_SHADOW_LOD_DISTANCE of the focus should get a real shadow disc.'
-);
-assert(
-  isZeroScale(focusedDisks.matrices[1]),
-  'A creature beyond CONTACT_SHADOW_LOD_DISTANCE of the focus should be culled to a zero-scale disc.'
-);
-
-const unfocusedDisks = makeFakeDisks(4);
-stepShadowDisks(unfocusedDisks, heightFn, null);
-assert(
-  !isZeroScale(unfocusedDisks.matrices[0]) && !isZeroScale(unfocusedDisks.matrices[1]),
-  'With no focus given, contact-shadow LOD culling should be skipped entirely.'
-);
+const disks = makeShadowDisks(BIOMES[0]);
+assert.equal(disks.count, 0, 'The first frame should submit no empty shadow slots.');
+stepShadowDisks(disks, heightFn, null);
+assert.equal(disks.count, 2, 'Without a focus point both creatures must cast shadows.');
+stepShadowDisks(disks, heightFn, { x: 0, z: 0 });
+assert.equal(disks.count, 1, 'LOD must omit the distant creature from the draw.');
+assert.deepEqual(disks.instanceMatrix.updateRanges, [{ start: 0, count: 16 }], 'Upload only the visible matrix.');
+const matrix = new THREE.Matrix4();
+disks.getMatrixAt(0, matrix);
+const center = new THREE.Vector3().applyMatrix4(matrix);
+assert.equal(center.x, 2, 'Visible shadows should compact into the first slot after LOD culling.');
+for (const x of [-0.5, 0.5]) {
+  for (const z of [-0.5, 0.5]) {
+    const p = new THREE.Vector3(x, 0, z).applyMatrix4(matrix);
+    assert.ok(Math.abs(p.y - heightFn(p.x, p.z) - 0.02) < 1e-6, 'Walker shadows follow the terrain plane.');
+  }
+}
+state.creatures[1].group.visible = false;
+state.caterpillars = [{ segments: [{ position: { x: 3, z: 1 } }], scale: 1 }];
+stepShadowDisks(disks, heightFn, { x: 0, z: 0 });
+assert.equal(disks.count, 1);
+disks.getMatrixAt(0, matrix);
+assert.equal(matrix.elements[12], 3, 'The crawler head replaces the hidden walker.');
+state.caterpillars.length = 0;
+const before = disks.instanceMatrix.version;
+stepShadowDisks(disks, heightFn, { x: 0, z: 0 });
+assert.equal(disks.count, 0);
+assert.equal(disks.instanceMatrix.version, before, 'An empty draw should require no matrix upload.');
 
 // --- Verdant grove static shadow LOD opt-in ---------------------------------
 

@@ -118,10 +118,27 @@ export function flyer_nest(biome) {
     return g;
 }
 /**
+ * @param {THREE.CylinderGeometry} geo
+ * @returns {THREE.CylinderGeometry}
+ */
+function weatheredWood(geo) {
+  const { position, normal } = geo.attributes;
+  const colors = new THREE.BufferAttribute(new Float32Array(position.count * 3), 3);
+  for (let i = 0; i < position.count; i++) {
+    const exposed = normal.getY(i) > 0.99;
+    const light = position.getY(i) > 0 ? 1.28 : 0.64;
+    if (exposed) colors.setXYZ(i, 2.8, 2.1, 1.7);
+    else colors.setXYZ(i, light, light, light);
+  }
+  geo.setAttribute("color", colors);
+  return geo;
+}
+
+/**
  * Builds a bare, leafless trunk with four splayed branches.
  * Registered in `FLORA_BUILDERS` under the `"deadtree"` key.
  * @param {object} biome - Biome config; reads `biome.cliff` for the bark tint.
- * @returns {THREE.Group} Mesh-local group (trunk + 4 branches), no userData.
+ * @returns {THREE.Group} Mesh-local group (trunk + 4 instanced branches), no userData.
  */
 export function deadtree(biome) {
     const g = new THREE.Group();
@@ -129,35 +146,41 @@ export function deadtree(biome) {
       makeDeadTreePBRMaterial({
         color: new THREE.Color(biome.cliff).offsetHSL(0, -0.1, 0.05),
         flatShading: false,
+        vertexColors: true,
         roughness: 0.98,
       })
     );
-    const trunkGeo = pooled("deadtree.trunk.geo", () => {
-      const geo = new THREE.CylinderGeometry(0.06, 0.13, 1.2, 5);
-      geo.computeVertexNormals();
-      return geo;
-    });
+    const trunkGeo = pooled("deadtree.trunk.geo", () =>
+      weatheredWood(new THREE.CylinderGeometry(0.06, 0.15, 1.2, 5))
+    );
     const branchGeo = pooled("deadtree.branch.geo", () => {
-      const geo = new THREE.CylinderGeometry(0.025, 0.04, 0.45, 4);
-      geo.translate(0, 0.225, 0);
-      geo.computeVertexNormals();
-      return geo;
+      const geo = weatheredWood(new THREE.CylinderGeometry(0.017, 0.046, 0.45, 4));
+      // The branch root is buried in the trunk.
+      geo.setIndex(Array.from(geo.index.array.slice(0, geo.groups[2].start)));
+      geo.clearGroups();
+      return geo.translate(0, 0.225, 0);
     });
     const trunk = new THREE.Mesh(trunkGeo, mat);
     trunk.position.y = 0.6;
     trunk.rotation.z = (Math.random() - 0.5) * 0.15;
     trunk.castShadow = true;
     g.add(trunk);
-    for (let i = 0; i < 4; i++) {
-      const branch = new THREE.Mesh(branchGeo, mat);
+    const branches = new THREE.InstancedMesh(branchGeo, mat, 4);
+    const rotation = new THREE.Euler(0, 0, 0, "YXZ");
+    const matrix = new THREE.Matrix4();
+    const scale = new THREE.Vector3();
+    for (let i = 0; i < branches.count; i++) {
+      if (i) skipFloraUUIDs(1);
       const yaw = Math.random() * Math.PI * 2;
       const tilt = 0.5 + Math.random() * 0.7;
-      branch.position.set(0, 0.9 + i * 0.08, 0);
-      branch.rotation.set(0, yaw, 0);
-      branch.rotateX(tilt);
-      branch.castShadow = true;
-      g.add(branch);
+      rotation.set(tilt, yaw, 0);
+      matrix.makeRotationFromEuler(rotation).scale(scale.set(1, 1.21 - i * 0.13, 1));
+      matrix.setPosition(0, 0.13 + i * 0.13, 0);
+      branches.setMatrixAt(i, matrix);
     }
+    branches.castShadow = true;
+    trunk.add(branches);
+    g.userData.mergedPreviewParts = branches.count - 1;
     return g;
 }
 

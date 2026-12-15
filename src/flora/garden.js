@@ -357,6 +357,32 @@ export function dandylion(biome) {
     return g;
 }
 /**
+ * @param {number} radius
+ * @param {number} length
+ * @returns {THREE.CapsuleGeometry}
+ */
+function cactusRibs(radius, length) {
+  const geo = new THREE.CapsuleGeometry(radius, length, 2, 12);
+  const { position, uv } = geo.attributes;
+  const colors = new THREE.BufferAttribute(new Float32Array(position.count * 3), 3);
+  const foot = new THREE.Color("#274f3c");
+  const tip = new THREE.Color("#99bf62");
+  const tint = new THREE.Color();
+  for (let i = 0; i < position.count; i++) {
+    const t = uv.getY(i);
+    const groove = Math.round(uv.getX(i) * 12) % 2 && t > 0 && t < 1;
+    if (groove) {
+      position.setX(i, position.getX(i) * 0.92);
+      position.setZ(i, position.getZ(i) * 0.92);
+    }
+    tint.copy(foot).lerp(tip, t * t).multiplyScalar(groove ? 0.64 : 1);
+    colors.setXYZ(i, tint.r, tint.g, tint.b);
+  }
+  geo.setAttribute("color", colors);
+  return geo;
+}
+
+/**
  * Builds a cactus flora specimen: a capsule body with needle instances
  * (`addCapsuleNeedles`) plus 0–2 randomly-rolled angled arms, each also
  * needled.
@@ -365,31 +391,35 @@ export function dandylion(biome) {
 export function cactus() {
     const g = new THREE.Group();
     const m = pooled("cactus.mat", () =>
-      new THREE.MeshStandardMaterial({ color: "#3d5a2e", flatShading: true, roughness: 0.8 })
+      new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.8 })
     );
-    const bodyGeo = pooled("cactus.body.geo", () => new THREE.CapsuleGeometry(0.18, 0.7, 4, 8));
+    const bodyGeo = pooled("cactus.body.geo", () => cactusRibs(0.18, 0.7));
     const body = new THREE.Mesh(bodyGeo, m);
-    body.position.y = 0.6;
+    body.position.y = 0.52;
     body.castShadow = true;
     g.add(body);
-    addCapsuleNeedles(body, 0.18, 0.7);
+    const needles = addCapsuleNeedles(body, 0.18, 0.7);
+    g.add(needles);
+    g.userData.mergedPreviewParts = 0;
     if (Math.random() > 0.4) {
-      const armGeo = pooled("cactus.arm1.geo", () => new THREE.CapsuleGeometry(0.1, 0.4, 4, 8));
+      const armGeo = pooled("cactus.arm1.geo", () => cactusRibs(0.1, 0.4));
       const arm = new THREE.Mesh(armGeo, m);
       arm.position.set(0.22, 0.7, 0);
-      arm.rotation.z = -Math.PI / 2.5;
+      arm.rotation.z = -0.91;
       arm.castShadow = true;
       g.add(arm);
-      addCapsuleNeedles(arm, 0.1, 0.4);
+      addCapsuleNeedles(arm, 0.1, 0.4, needles);
+      g.userData.mergedPreviewParts++;
     }
     if (Math.random() > 0.5) {
-      const armGeo = pooled("cactus.arm2.geo", () => new THREE.CapsuleGeometry(0.1, 0.35, 4, 8));
+      const armGeo = pooled("cactus.arm2.geo", () => cactusRibs(0.1, 0.35));
       const arm = new THREE.Mesh(armGeo, m);
       arm.position.set(-0.22, 0.55, 0);
-      arm.rotation.z = Math.PI / 2.5;
+      arm.rotation.z = 1.07;
       arm.castShadow = true;
       g.add(arm);
-      addCapsuleNeedles(arm, 0.1, 0.35);
+      addCapsuleNeedles(arm, 0.1, 0.35, needles);
+      g.userData.mergedPreviewParts++;
     }
     return g;
 }

@@ -97,6 +97,36 @@ const MAIN_SRC = readFileSync(new URL('../main.js', import.meta.url), 'utf8');
 }
 
 // ---------------------------------------------------------------------------
+// Footprint and trail length follows the direction of travel in world XZ.
+{
+  const transforms = [];
+  const system = makeGroundMarks(BIOMES.find((b) => b.id === 'verdant'));
+  const d = system.userData;
+  d.ctx = Object.create(ctx2d);
+  let transform;
+  d.ctx.setTransform = (...args) => { transform = args; };
+  d.ctx.fillRect = () => transforms.push(transform);
+  emitGroundMark(system, { x: 0, z: 0, heading: 0, width: 0.1, length: 0.32 });
+  assert.equal(transforms.length, 1);
+  const [a, b, c, e] = transforms.pop();
+  assert.ok(a > e && b === 0 && c === 0, 'A walker heading along X should leave a print longer along X.');
+
+  emitGroundMark(system, { x: 0, z: 0.2, fromX: 0, fromZ: 0, width: 0.22, length: 0.36 });
+  assert.equal(transforms.length, 1, 'One stamp should cover a normal crawler step.');
+  const [, forwardZ, acrossX, , px, py] = transforms.pop();
+  assert.ok(forwardZ > Math.abs(acrossX), 'Trail orientation follows the actual path, even through a turn.');
+  assert.equal(px, d.size / 2);
+  assert.equal(py, d.size / 2 + 0.1 * d.pxPerWorld);
+  assert.ok(forwardZ > 0.1 * d.pxPerWorld, 'Both ends of the trail must overlap the adjoining steps.');
+
+  emitGroundMark(system, { x: 3, z: 0, fromX: 0, fromZ: 0, width: 0.22, length: 0.36 });
+  assert.ok(transforms.length > 1, 'Long steps still need interpolation.');
+  for (let i = 1; i < transforms.length; i++) {
+    assert.ok(Math.abs(transforms[i][4] - transforms[i - 1][4]) <= transforms[i][0], 'Adjacent stamps must overlap.');
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 3. Walkers/fliers emit ground marks via stepCreature, and walker footprint
 //    emission is not gated by the shared dust-kick cooldown (replaces
 //    test_walkers_and_fliers_emit_marks +

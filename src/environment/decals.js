@@ -32,10 +32,7 @@ function _makeGroundMarkTexture(size) {
   texture.magFilter = THREE.LinearFilter;
   texture.wrapS = THREE.ClampToEdgeWrapping;
   texture.wrapT = THREE.ClampToEdgeWrapping;
-  // The stamp-drawing transform (translate/rotate/scale) already sizes and
-  // positions each stamp, so a single unit-radius gradient is reusable for
-  // every stamp — per-stamp opacity is applied via ctx.globalAlpha instead of
-  // baking it into a freshly allocated gradient each call.
+  // The canvas transform sizes the same unit-radius gradient for every stamp.
   const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
   gradient.addColorStop(0.00, "rgba(255,255,255,1)");
   gradient.addColorStop(0.45, "rgba(255,255,255,0.72)");
@@ -90,58 +87,34 @@ function installGroundMarkShader(system) {
   mat.needsUpdate = true;
 }
 
-function _toGroundMarkPixel(d, x, z) {
-  return {
-    x: (x * d.invWorldSize + 0.5) * d.size,
-    y: (z * d.invWorldSize + 0.5) * d.size,
-  };
-}
-
-function _drawGroundMarkStamp(d, x, z, heading, width, length, opacity) {
-  const p = _toGroundMarkPixel(d, x, z);
-  const pad = Math.max(width, length) * d.pxPerWorld * 1.4;
-  if (p.x < -pad || p.x > d.size + pad || p.y < -pad || p.y > d.size + pad) return;
-
-  const ctx = d.ctx;
-  const w = Math.max(1, width * d.pxPerWorld);
-  const h = Math.max(1, length * d.pxPerWorld);
-  ctx.save();
-  ctx.globalAlpha = Math.min(1, opacity);
-  ctx.translate(p.x, p.y);
-  ctx.rotate(heading);
-  ctx.scale(w, h);
-  ctx.fillStyle = d.gradient;
-  ctx.beginPath();
-  ctx.arc(0, 0, 1, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
 function _paintGroundMark(system, mark, opacity) {
   const d = system.userData;
-  const x = mark.x;
-  const z = mark.z;
-  if (Number.isFinite(mark.fromX) && Number.isFinite(mark.fromZ)) {
-    const dx = x - mark.fromX;
-    const dz = z - mark.fromZ;
-    const dist = Math.sqrt(dx * dx + dz * dz);
-    const spacing = Math.max(0.04, Math.min(mark.width, mark.length) * 0.42);
-    const steps = Math.max(1, Math.ceil(dist / spacing));
-    for (let i = 0; i <= steps; i++) {
-      const u = i / steps;
-      _drawGroundMarkStamp(
-        d,
-        mark.fromX + dx * u,
-        mark.fromZ + dz * u,
-        mark.heading,
-        mark.width,
-        mark.length,
-        opacity
-      );
-    }
-  } else {
-    _drawGroundMarkStamp(d, x, z, mark.heading, mark.width, mark.length, opacity);
+  const trail = Number.isFinite(mark.fromX) && Number.isFinite(mark.fromZ);
+  const dx = trail ? mark.x - mark.fromX : 0;
+  const dz = trail ? mark.z - mark.fromZ : 0;
+  const dist = Math.sqrt(dx * dx + dz * dz);
+  // Center stamps within each interval. Shared endpoints would otherwise
+  // darken twice and form beads along the crawler's path.
+  const steps = Math.max(1, Math.ceil(dist / mark.length));
+  const cos = dist ? dx / dist : Math.cos(mark.heading);
+  const sin = dist ? dz / dist : Math.sin(mark.heading);
+  const length = Math.max(1, mark.length * d.pxPerWorld);
+  const width = Math.max(1, mark.width * d.pxPerWorld);
+  const ctx = d.ctx;
+  ctx.save();
+  ctx.fillStyle = d.gradient;
+  // One centered trail stamp replaces overlapping endpoint stamps.
+  const alpha = Math.min(1, opacity);
+  ctx.globalAlpha = trail ? alpha * (2 - alpha) : alpha;
+  for (let i = 0; i < steps; i++) {
+    const u = (i + 0.5) / steps;
+    const px = d.size / 2 + (mark.x - dx * u) * d.pxPerWorld;
+    const py = d.size / 2 + (mark.z - dz * u) * d.pxPerWorld;
+    // Heading zero is +X. The radial gradient is transparent beyond radius 1.
+    ctx.setTransform(cos * length, sin * length, -sin * width, cos * width, px, py);
+    ctx.fillRect(-1, -1, 2, 2);
   }
+  ctx.restore();
 }
 
 function _groundMarkLife(mark) {
@@ -190,7 +163,6 @@ export function makeGroundMarks(biome) {
     texture,
     gradient,
     size,
-    invWorldSize: 1 / state.ISLAND_SIZE,
     pxPerWorld: size / state.ISLAND_SIZE,
     marks: [],
     maxMarks: cfg.maxMarks ?? GROUND_MARK_MAX_MARKS,

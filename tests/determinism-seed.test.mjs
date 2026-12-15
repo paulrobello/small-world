@@ -171,6 +171,7 @@ async function runProbe(seedHex) {
   const stateMod = await import('../src/state.js');
   const worldMod = await import('../src/world.js');
   const state = stateMod.state;
+  if (process.argv.includes('--portal')) state.userSettings.portalEnabled = true;
   const scene = new THREE.Scene();
   scene.add(state.world);
   // postfx is touched but never rendered headless; a no-op Proxy satisfies it.
@@ -216,6 +217,14 @@ async function runSubprocessAssertions() {
   const sameSeed = '3f2a';
   const otherSeed = '1234';
 
+  // Verdant previews the dunes. Cloning batched cactus, skull and pillar
+  // parts must leave the source world's subsequent placement stream intact.
+  const preview = runProbeSubprocess('2676', '--portal');
+  assert.equal(preview.status, 0, preview.stderr);
+  const world = JSON.parse(preview.stdout);
+  assert.deepEqual([world.creatureCount, world.beeCount, world.flowerSpotCount], [28, 4, 90]);
+  assert.equal(world.creaturePositions.split('|')[0], '-11.13599,-16.69620');
+
   const run1 = runProbeSubprocess(sameSeed);
   const run2 = runProbeSubprocess(sameSeed);
   const runOther = runProbeSubprocess(otherSeed);
@@ -253,8 +262,8 @@ async function runSubprocessAssertions() {
   assert.ok(snap1.creaturePositions.length > 0, 'expected creature positions to be captured');
 }
 
-function runProbeSubprocess(seedHex) {
-  return spawnSync(process.execPath, [__filename, seedHex], {
+function runProbeSubprocess(seedHex, ...options) {
+  return spawnSync(process.execPath, [__filename, seedHex, ...options], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     // Give the world build a generous budget; it allocates a lot under node.
