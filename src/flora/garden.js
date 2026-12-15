@@ -5,7 +5,7 @@ import {
   makeMushroomCapPBRMaterial,
   makeMushroomUndersideMaterial,
 } from "../pbr.js";
-import { addCapsuleNeedles, joinFloraParts, skipFloraUUIDs, pooled, applyLeafPlateWind, applyLeafPlateGradient, applyDandylionHeadWind, makeInstancedLeafBatch, shouldCastMicroFloraShadow, getDandylionFloraPalette, makeMushroomStemGeometry, makeMushroomUndersideGeometry, enableMushroomCapShadowUnderside, addGroveMushroomFamily } from "./_shared.js";
+import { addCapsuleNeedles, joinFloraParts, skipFloraUUIDs, pooled, applyLeafPlateWind, applyLeafPlateGradient, applyDandylionHeadWind, makeInstancedLeafBatch, shouldCastMicroFloraShadow, getDandylionFloraPalette, makeMushroomStemGeometry, makeMushroomCapGeometry, makeMushroomUndersideGeometry, enableMushroomCapShadowUnderside, addGroveMushroomFamily } from "./_shared.js";
 
 /**
  * Builds a dandylion flora specimen: a curved wind-swayable stem, a ring of
@@ -484,22 +484,9 @@ export function mushroom(biome) {
     const stem = new THREE.Mesh(stemGeo, stemMat);
     stem.castShadow = true;
     g.add(stem);
-    const capGeo = pooled("mushroom.cap.geo", () => {
-      const geo = new THREE.SphereGeometry(1, rimSegments, 4, 0, Math.PI * 2, 0, Math.PI / 2);
-      const { position, uv } = geo.attributes;
-      const colors = new THREE.BufferAttribute(new Float32Array(position.count * 3), 3);
-      for (let i = 0; i < position.count; i++) {
-        const x = position.getX(i);
-        const z = position.getZ(i);
-        const t = position.getY(i);
-        // Cap maps are radial, with the crown at the centre of the texture.
-        uv.setXY(i, 0.5 + x * 0.5, 0.5 + z * 0.5);
-        const light = 0.56 + 0.68 * t;
-        colors.setXYZ(i, light + 0.15, light, light * (1.08 - 0.26 * t));
-      }
-      geo.setAttribute("color", colors);
-      return geo.scale(capRadius, capHeight, capRadius).translate(0, rimY, 0);
-    });
+    const capGeo = pooled("mushroom.cap.geo", () =>
+      makeMushroomCapGeometry(capRadius, capHeight, rimY, rimSegments)
+    );
     const capColor = new THREE.Color(biome.accent).offsetHSL(
       (Math.random() - 0.5) * 0.06,
       (Math.random() - 0.5) * 0.15,

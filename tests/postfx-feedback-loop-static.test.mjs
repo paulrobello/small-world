@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 
 globalThis.__APP_VERSION__ = 'test';
-globalThis.window = { innerWidth: 1280, innerHeight: 800, location: { search: '' } };
+globalThis.window = { innerWidth: 1600, innerHeight: 1000, location: { search: '' } };
 
 const { initPostFX, updateOrbitFog } = await import('../src/postfx.js');
 const { state } = await import('../src/state.js');
@@ -30,7 +30,7 @@ const renderer = {
       assert.notEqual(uniform.value, target.texture, 'A pass cannot sample its own color target');
       assert.notEqual(uniform.value, target.depthTexture, 'A pass cannot sample its own depth target');
     }
-    draws.push({ object, target, uniforms });
+    draws.push({ object, target, uniforms, material: object.material, source: uniforms?.tDiffuse?.value });
   },
 };
 const fx = initPostFX(renderer, scene, camera);
@@ -48,8 +48,45 @@ assert.equal(draws.at(-1).target, null);
 assert.equal(fx.composer.passes.filter(p => p.enabled).length, 2, 'Only composite and display should run');
 const shader = composite.object.material.fragmentShader;
 const occlusion = shader.indexOf('occ * uAoStrength');
-assert.ok(occlusion >= 0 && shader.indexOf('base.rgb += texture2D(tBloom') > occlusion,
+assert.ok(occlusion >= 0 && shader.indexOf('vec3 glow = texture2D(tBloom') > occlusion,
   'The glow must blend over the depth effects');
+assert.match(shader, /base\.rgb \+= glow \* inversesqrt\(1\.0 \+ peak \* peak\)/,
+  'Compress the bloom contribution by one shared factor to preserve RGB ratios');
+
+const upsamples = draws.filter(draw => draw.uniforms?.uScatter);
+assert.equal(upsamples.length, 4, 'Retain the entire five-mip pyramid');
+let fetches = 0;
+for (const { material, target, source } of upsamples) {
+  assert.equal(material.blending, THREE.AdditiveBlending);
+  assert.equal(source.magFilter, THREE.LinearFilter);
+  assert.equal(source.wrapS, THREE.ClampToEdgeWrapping);
+  assert.equal(source.wrapT, THREE.ClampToEdgeWrapping);
+  const taps = material.fragmentShader.match(/texture2D\(/g).length;
+  assert.equal(taps, 4, 'Each upsample should pair the tent weights into four bilinear reads');
+  fetches += taps * target.width * target.height;
+}
+assert.equal(fetches, 2_124_800, 'The previous nine-read tent needed 4,780,800 reads at 1600×1000');
+
+// The tent is separable. Compare each 1D impulse response against the three
+// original linear reads, including clamped edges and uneven mip ratios.
+for (const width of [16, 17, 125]) {
+  const n = width >> 1;
+  for (let source = 0; source < n; source++) {
+    const texel = i => Number(THREE.MathUtils.clamp(i, 0, n - 1) === source);
+    const sample = x => THREE.MathUtils.lerp(texel(Math.floor(x)), texel(Math.floor(x) + 1), x - Math.floor(x));
+    for (let dest = 0; dest < width; dest++) {
+      const x = (dest + 0.5) * n / width - 0.5;
+      const expected = (sample(x - 1) + 2 * sample(x) + sample(x + 1)) / 4;
+      const center = Math.floor(x);
+      const f = x - center;
+      const right = 1 + 2 * f;
+      const lo = center - (1 - f) / (4 - right);
+      const hi = center + 1 + f / right;
+      const paired = THREE.MathUtils.lerp(sample(lo), sample(hi), right / 4);
+      assert.ok(Math.abs(paired - expected) < 1e-12, `Tent mismatch at ${n}→${width}, source ${source}, dest ${dest}`);
+    }
+  }
+}
 
 draws.length = 0;
 fx.setBloom(false); // Biome opt-out leaves the global preference intact.

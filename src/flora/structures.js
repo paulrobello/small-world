@@ -7,7 +7,7 @@ import {
   makeMushroomCapPBRMaterial,
   makeMushroomUndersideMaterial,
 } from "../pbr.js";
-import { pooled, getFlyerNestPalette, makeMushroomStemGeometry, makeMushroomUndersideGeometry, enableMushroomCapShadowUnderside, addGroveMushroomFamily, skipFloraUUIDs, joinFloraParts } from "./_shared.js";
+import { pooled, getFlyerNestPalette, makeMushroomStemGeometry, makeMushroomCapGeometry, makeMushroomUndersideGeometry, enableMushroomCapShadowUnderside, addGroveMushroomFamily, skipFloraUUIDs, joinFloraParts } from "./_shared.js";
 
 /**
  * Builds a woven bird's-nest structure — a bowl + twig ring + radial twigs — that
@@ -308,16 +308,17 @@ export function bigmushroom(biome) {
     stem.rotation.z = (Math.random() - 0.5) * 0.025;
     stem.castShadow = true;
     g.add(stem);
-    const capGeo = new THREE.SphereGeometry(0.8, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2)
-      .scale(1, 0.55, 1)
-      .translate(0, stemH, 0);
+    const capR = 0.8;
+    const capSY = 0.55;
+    const rimSegments = 20;
+    const capGeo = makeMushroomCapGeometry(capR, capR * capSY, stemH, rimSegments, 6);
     const capColor = new THREE.Color(biome.accent).offsetHSL(
       (Math.random() - 0.5) * 0.06,
       (Math.random() - 0.5) * 0.15,
       (Math.random() - 0.5) * 0.10
     );
     const capMat = applyWindSway(
-      makeMushroomCapPBRMaterial({ color: capColor, roughness: 0.55 }),
+      makeMushroomCapPBRMaterial({ color: capColor, vertexColors: true, roughness: 0.55 }),
       BIG_WIND
     );
     enableMushroomCapShadowUnderside(capMat);
@@ -327,13 +328,11 @@ export function bigmushroom(biome) {
     // Local Y of the cap top — varies with this instance's random stemH,
     // so world.js needs to read it off userData rather than guess from a
     // static per-kind table.
-    g.userData.capTopY = stemH + 0.8 * 0.55;
+    g.userData.capTopY = stemH + capR * capSY;
     g.userData.perchWind = { strength: BIG_WIND, localY: g.userData.capTopY };
-    // Underside disc — closes the hemisphere so walking under the cap in
-    // first-person doesn't see through into empty space above. Uses the
-    // stem material (cream) which reads as a fresh mushroom gill plate.
-    // Rotation baked into geometry so wind shader sees a uniform y near stemH.
-    const undersideGeo = makeMushroomUndersideGeometry(0.8, 0.8, stemH, 12);
+    const undersideGeo = makeMushroomUndersideGeometry(capR, capR, stemH, rimSegments, {
+      bevelDrop: 0.04, innerRimInset: 0.90,
+    });
     const underside = new THREE.Mesh(undersideGeo, undersideMat);
     g.add(underside);
     // Spots share the cap's wind strength so they sway with it. Each spot's
@@ -343,8 +342,6 @@ export function bigmushroom(biome) {
     // cap whenever wind nudges the cap material.
     const spotBaseColor = new THREE.Color("#fbf3df");
     const spots = 3 + Math.floor(Math.random() * 3);
-    const capR = 0.8;
-    const capSY = 0.55;
     const capA2 = capR * capR;
     const capB2 = (capR * capSY) * (capR * capSY);
     const up = new THREE.Vector3(0, 1, 0);
@@ -371,7 +368,7 @@ export function bigmushroom(biome) {
       const yLocal = Math.sqrt(Math.max(0, capA2 - r * r)) * capSY;
       const n = new THREE.Vector3(x / capA2, yLocal / capB2, z / capA2).normalize();
       const sink = 0.02;
-      const spotGeo = new THREE.SphereGeometry(spotRadius, 14, 8);
+      const spotGeo = new THREE.SphereGeometry(spotRadius, 10, 6);
       spotGeo.scale(1, 0.35, 1);
       tmpQuat.setFromUnitVectors(up, n);
       tmpMat.makeRotationFromQuaternion(tmpQuat);

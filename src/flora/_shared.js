@@ -27,12 +27,13 @@ export function skipFloraUUIDs(count) {
 }
 
 /**
- * Giant promotion cloned one material per spot before spots were batched.
+ * Giant promotion cloned one material per spot, baby part and spore before batching.
  * @param {THREE.Mesh} mesh
  * @returns {THREE.Material}
  */
 export function cloneGiantFloraMaterial(mesh) {
-  if (mesh.userData.spotCount) skipFloraUUIDs(mesh.userData.spotCount - 1);
+  const count = mesh.userData.spotCount ?? mesh.userData.familyCount ?? 1;
+  skipFloraUUIDs(count - 1);
   return mesh.material.clone();
 }
 
@@ -376,7 +377,11 @@ export function applySporeDrift(material, strength = 0.035) {
         "#include <begin_vertex>",
         `#include <begin_vertex>
         {
-          vec4 wp = modelMatrix * vec4(transformed, 1.0);
+          vec4 localSpore = vec4(transformed, 1.0);
+          #ifdef USE_INSTANCING
+            localSpore = instanceMatrix * localSpore;
+          #endif
+          vec4 wp = modelMatrix * localSpore;
           float phase = wp.x * 0.72 + wp.z * 0.57;
           transformed.x += sin(uTime * 1.1 + phase) * uSporeDrift;
           transformed.y += sin(uTime * 1.6 + phase * 1.3) * uSporeDrift * 0.85;
@@ -726,6 +731,29 @@ export function makeMushroomStemGeometry(
 }
 
 /**
+ * @param {number} radius
+ * @param {number} height
+ * @param {number} rimY
+ * @param {number} rimSegments
+ * @param {number} [rows]
+ * @returns {THREE.SphereGeometry}
+ */
+export function makeMushroomCapGeometry(radius, height, rimY, rimSegments, rows = 4) {
+  const geo = new THREE.SphereGeometry(1, rimSegments, rows, 0, Math.PI * 2, 0, Math.PI / 2);
+  const { position, uv } = geo.attributes;
+  const colors = new THREE.BufferAttribute(new Float32Array(position.count * 3), 3);
+  for (let i = 0; i < position.count; i++) {
+    const t = position.getY(i);
+    // Cap maps are radial, with the crown at the centre of the texture.
+    uv.setXY(i, 0.5 + position.getX(i) * 0.5, 0.5 + position.getZ(i) * 0.5);
+    const light = 0.56 + 0.68 * t;
+    colors.setXYZ(i, light + 0.15, light, light * (1.08 - 0.26 * t));
+  }
+  geo.setAttribute("color", colors);
+  return geo.scale(radius, height, radius).translate(0, rimY, 0);
+}
+
+/**
  * Builds a downward-facing disc geometry that closes a mushroom cap's
  * hemisphere from below, so looking up under the cap (e.g. first-person
  * stroll) doesn't see through into empty space. Normals point down
@@ -756,7 +784,6 @@ export function makeMushroomUndersideGeometry(
   const innerRadiusX = radiusX * innerRimInset;
   const innerRadiusZ = radiusZ * innerRimInset;
   const positions = [0, undersideY, 0];
-  const normals = [0, -1, 0];
   const uvs = [0.5, 0.5];
   const indices = [];
   for (let i = 0; i < segments; i++) {
@@ -764,7 +791,6 @@ export function makeMushroomUndersideGeometry(
     const x = Math.cos(a) * innerRadiusX;
     const z = Math.sin(a) * innerRadiusZ;
     positions.push(x, undersideY, z);
-    normals.push(0, -1, 0);
     uvs.push(0.5 + x / (rimRadiusX * 2), 0.5 + z / (rimRadiusZ * 2));
   }
   const outerStart = positions.length / 3;
@@ -773,7 +799,6 @@ export function makeMushroomUndersideGeometry(
     const x = Math.cos(a) * rimRadiusX;
     const z = Math.sin(a) * rimRadiusZ;
     positions.push(x, rimY, z);
-    normals.push(0, -1, 0);
     uvs.push(0.5 + x / (rimRadiusX * 2), 0.5 + z / (rimRadiusZ * 2));
   }
   for (let i = 0; i < segments; i++) {
@@ -784,9 +809,9 @@ export function makeMushroomUndersideGeometry(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
   geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
+  geo.computeVertexNormals();
   geo.userData.normalsFaceDown = true;
   return geo;
 }
@@ -819,56 +844,73 @@ export function enableMushroomCapShadowUnderside(material) {
  */
 export function addGroveMushroomFamily(group, biome, { radius = 0.44, count = 3, capY = 0.35 } = {}) {
   if (!biome.groveDetails?.mushroomFamilies) return;
+  const capRadius = 0.085 * 1.25;
+  const rimSegments = 8;
   const stemGeo = pooled("grove.babyMushroom.stem.geo", () =>
-    new THREE.CylinderGeometry(0.025, 0.04, 0.18, 5).translate(0, 0.09, 0)
+    new THREE.CylinderGeometry(0.025, 0.04, 0.18, 6).translate(0, 0.09, 0)
   );
   const capGeo = pooled("grove.babyMushroom.cap.geo", () =>
-    new THREE.SphereGeometry(0.085, 7, 5, 0, Math.PI * 2, 0, Math.PI / 2)
-      .scale(1.25, 0.72, 1.25)
-      .translate(0, 0.18, 0)
+    makeMushroomCapGeometry(capRadius, 0.085 * 0.72, 0.18, rimSegments)
   );
   const stemMat = pooled("grove.babyMushroom.stem.mat.smooth", () =>
     new THREE.MeshStandardMaterial({ color: "#f4e6c9", roughness: 0.95 })
   );
   const undersideGeo = pooled("grove.babyMushroom.underside.geo", () =>
-    makeMushroomUndersideGeometry(0.085 * 1.25, 0.085 * 1.25, 0.18, 10)
+    makeMushroomUndersideGeometry(capRadius, capRadius, 0.18, rimSegments, { innerRimInset: 0.88 })
   );
   const undersideMat = pooled("grove.babyMushroom.underside.mat.lit", () => makeMushroomUndersideMaterial());
   const baseCapColor = new THREE.Color(biome.accent).lerp(new THREE.Color("#b85f2a"), 0.18);
+  function addBatch(geometry, material, size) {
+    const batch = new THREE.InstancedMesh(geometry, material, size);
+    batch.userData.familyCount = size;
+    group.userData.mergedPreviewParts = (group.userData.mergedPreviewParts ?? 0) + size - 1;
+    group.add(batch);
+    return batch;
+  }
+  const matrix = new THREE.Matrix4();
+  const size = new THREE.Vector3();
   const babies = count + Math.floor(Math.random() * 3);
+  let stems, caps, undersides;
   for (let i = 0; i < babies; i++) {
     const a = Math.random() * Math.PI * 2;
     const r = radius * (0.35 + Math.random() * 0.65);
     const scale = 0.72 + Math.random() * 0.62;
     const x = Math.cos(a) * r;
     const z = Math.sin(a) * r;
-    const stem = new THREE.Mesh(stemGeo, stemMat);
-    stem.position.set(x, 0, z);
-    stem.scale.setScalar(scale);
-    stem.userData.surfaceLift = 0;
-    stem.castShadow = true;
-    group.add(stem);
+    if (i === 0) {
+      stems = addBatch(stemGeo, stemMat, babies);
+      stems.userData.surfaceLift = 0;
+      stems.castShadow = true;
+    } else {
+      skipFloraUUIDs(1);
+    }
+    stems.setMatrixAt(i, matrix.makeScale(scale, scale, scale).setPosition(x, 0, z));
     const babyCapColor = baseCapColor.clone().offsetHSL(
       (Math.random() - 0.5) * 0.06,
       (Math.random() - 0.5) * 0.15,
       (Math.random() - 0.5) * 0.10
     );
-    const cap = new THREE.Mesh(capGeo, enableMushroomCapShadowUnderside(makeMushroomCapPBRMaterial({
-      color: babyCapColor,
-      roughness: 0.68,
-    })));
-    cap.position.set(x, 0, z);
-    cap.scale.setScalar(scale);
-    cap.rotation.y = Math.random() * Math.PI * 2;
-    cap.userData.surfaceLift = 0;
-    cap.castShadow = true;
-    group.add(cap);
-    const underside = new THREE.Mesh(undersideGeo, undersideMat);
-    underside.position.set(x, 0, z);
-    underside.scale.setScalar(scale);
-    underside.rotation.y = cap.rotation.y;
-    underside.userData.surfaceLift = 0;
-    group.add(underside);
+    if (i === 0) {
+      const capMat = enableMushroomCapShadowUnderside(makeMushroomCapPBRMaterial({
+        color: baseCapColor, vertexColors: true, roughness: 0.68,
+      }));
+      capMat.color.set(0xffffff);
+      caps = addBatch(capGeo, capMat, babies);
+      caps.userData.surfaceLift = 0;
+      caps.castShadow = true;
+    } else {
+      skipFloraUUIDs(2);
+    }
+    matrix.makeRotationY(Math.random() * Math.PI * 2).scale(size.setScalar(scale)).setPosition(x, 0, z);
+    caps.setMatrixAt(i, matrix);
+    caps.setColorAt(i, babyCapColor);
+    if (i === 0) {
+      undersides = addBatch(undersideGeo, undersideMat, babies);
+      undersides.userData.surfaceLift = 0;
+    } else {
+      skipFloraUUIDs(1);
+    }
+    undersides.setMatrixAt(i, matrix);
   }
 
   if (!biome.groveDetails?.sporeGlow) return;
@@ -883,14 +925,18 @@ export function addGroveMushroomFamily(group, biome, { radius = 0.44, count = 3,
       roughness: 0.45,
     }));
   });
-  const spores = 1 + Math.floor(Math.random() * 2); // 1–2 (was 3–6)
+  const spores = 1 + Math.floor(Math.random() * 2);
+  let drift;
   for (let i = 0; i < spores; i++) {
     const a = Math.random() * Math.PI * 2;
     const r = radius * (0.18 + Math.random() * 0.62);
-    const spore = new THREE.Mesh(sporeGeo, sporeMat);
-    spore.position.set(Math.cos(a) * r, capY * (0.55 + Math.random() * 0.75), Math.sin(a) * r);
-    spore.layers.enable(BLOOM_LAYER);
-    group.add(spore);
+    if (i === 0) {
+      drift = addBatch(sporeGeo, sporeMat, spores);
+      drift.layers.enable(BLOOM_LAYER);
+    } else {
+      skipFloraUUIDs(1);
+    }
+    drift.setMatrixAt(i, matrix.makeTranslation(Math.cos(a) * r, capY * (0.55 + Math.random() * 0.75), Math.sin(a) * r));
   }
 }
 

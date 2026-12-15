@@ -18,6 +18,51 @@ import { placeGroundCover } from "./ground-cover.js";
 import { placePortals } from "./portal-placement.js";
 
 /**
+ * @param {THREE.Group} group
+ * @param {(x: number, z: number) => number} heightFn
+ */
+export function conformSurfaceChildrenToTerrain(group, heightFn) {
+  const c = Math.cos(group.rotation.y);
+  const s = Math.sin(group.rotation.y);
+  const scale = group.scale.x || 1;
+  function localHeight(x, z) {
+    const wx = group.position.x + (c * x + s * z) * scale;
+    const wz = group.position.z + (c * z - s * x) * scale;
+    return (heightFn(wx, wz) - group.position.y) / scale;
+  }
+
+  // Each family batch uses the same root order. Sample once per mushroom.
+  let roots;
+  for (const child of group.children) {
+    const lift = child.userData.surfaceLift;
+    if (lift === undefined) continue;
+    if (child.isInstancedMesh && child.userData.familyCount) {
+      const data = child.instanceMatrix.array;
+      if (!roots) {
+        roots = new Float32Array(child.count);
+        for (let i = 0; i < child.count; i++) {
+          roots[i] = localHeight(data[i * 16 + 12], data[i * 16 + 14]);
+        }
+      }
+      for (let i = 0; i < child.count; i++) data[i * 16 + 13] = roots[i] + lift;
+      child.instanceMatrix.needsUpdate = true;
+      child.boundingSphere = null;
+      child.boundingBox = null;
+    } else if (child.userData.surfaceConformVertices && child.geometry?.attributes?.position) {
+      const pos = child.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const y = localHeight(child.position.x + pos.getX(i), child.position.z + pos.getZ(i));
+        pos.setY(i, y + lift - child.position.y);
+      }
+      pos.needsUpdate = true;
+      child.geometry.computeVertexNormals();
+    } else {
+      child.position.y = localHeight(child.position.x, child.position.z) + lift;
+    }
+  }
+}
+
+/**
  * Run portal placement, the fairy-ring landmark, PBR detail prewarm, the main
  * flora placement loop (canopy spacing, giant-flora promotion, obstacle/perch
  * registration), the reef-coral top-up, and instanced ground cover (grass /
@@ -256,33 +301,6 @@ export async function placeFloraAndGroundCover({
     });
     placed++;
     return true;
-  }
-  function conformSurfaceChildrenToTerrain(group) {
-    const c = Math.cos(group.rotation.y);
-    const s = Math.sin(group.rotation.y);
-    const scale = group.scale.x || 1;
-    for (const child of group.children) {
-      const lift = child.userData.surfaceLift;
-      if (lift === undefined) continue;
-      if (child.userData.surfaceConformVertices && child.geometry?.attributes?.position) {
-        const pos = child.geometry.attributes.position;
-        for (let i = 0; i < pos.count; i++) {
-          const lx = (child.position.x + pos.getX(i)) * scale;
-          const lz = (child.position.z + pos.getZ(i)) * scale;
-          const wx = group.position.x + c * lx + s * lz;
-          const wz = group.position.z - s * lx + c * lz;
-          pos.setY(i, (worldState.heightFn(wx, wz) - group.position.y) / scale + lift - child.position.y);
-        }
-        pos.needsUpdate = true;
-        child.geometry.computeVertexNormals();
-        continue;
-      }
-      const lx = child.position.x * scale;
-      const lz = child.position.z * scale;
-      const wx = group.position.x + c * lx + s * lz;
-      const wz = group.position.z - s * lx + c * lz;
-      child.position.y = (worldState.heightFn(wx, wz) - group.position.y) / scale + lift;
-    }
   }
   function alignGroupUpToTerrainNormal(group, normal, yaw) {
     const align = new THREE.Quaternion().setFromUnitVectors(
@@ -569,7 +587,9 @@ export async function placeFloraAndGroundCover({
         }
       }
     }
-    if (kind === "lavafissure" || kind === "mushroom" || kind === "bigmushroom") conformSurfaceChildrenToTerrain(f);
+    if (kind === "lavafissure" || kind === "mushroom" || kind === "bigmushroom") {
+      conformSurfaceChildrenToTerrain(f, worldState.heightFn);
+    }
     if (kind === "crystal") {
       const glow = new THREE.PointLight(new THREE.Color(biome.accent), 1.4, 6.5, 1.8);
       glow.position.set(0, 0.6, 0); // sits inside the cluster

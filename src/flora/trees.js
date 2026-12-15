@@ -49,6 +49,60 @@ export function tree(biome) {
     g.add(leaves);
     return g;
 }
+
+/**
+ * Both levels use the same vertices, normals and wind anchors. The orbit
+ * grid skips two columns on either flank but retains the narrow central rib.
+ * @param {object} profile
+ * @returns {THREE.BufferGeometry}
+ */
+function buildCanopyLeaf(profile) {
+  const geo = buildLeafGeo({
+    ...profile,
+    widthSegs: 8,
+    centerRibLift: 0.030,
+    secondaryRibLift: 0.018,
+    secondaryRibFrequency: 8.5,
+  });
+  const indices = Array.from(geo.index.array);
+  geo.userData.detailCount = indices.length;
+  const columns = [0, 3, 4, 5, 8];
+  for (let row = 0; row < profile.lengthSegs; row++) {
+    for (let i = 1; i < columns.length; i++) {
+      const a = row * 9 + columns[i - 1];
+      const b = row * 9 + columns[i];
+      indices.push(a, a + 9, b, b, a + 9, b + 9);
+    }
+  }
+  geo.setIndex(indices);
+  geo.setDrawRange(0, geo.userData.detailCount);
+  return geo;
+}
+
+const leafViewCenter = new THREE.Vector3();
+
+/**
+ * @this {THREE.InstancedMesh}
+ * @param {THREE.Camera} camera
+ * @param {THREE.BufferGeometry} geometry
+ */
+function selectLeafDetail(_renderer, _scene, camera, geometry) {
+  if (!camera.isPerspectiveCamera) return;
+  leafViewCenter.copy(this.boundingSphere.center).applyMatrix4(this.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+  // A 0.42-unit leaf spans about 5% of the view height at this boundary.
+  const scale = this.matrixWorld.getMaxScaleOnAxis() * camera.projectionMatrix.elements[5];
+  if (-leafViewCenter.z > 4 * scale) {
+    const start = geometry.userData.detailCount;
+    geometry.setDrawRange(start, geometry.index.count - start);
+  }
+}
+
+// Pooled geometry is shared with siblings, picking and the shadow pass.
+// Portal clones inherit the default draw range without mesh callbacks.
+function restoreLeafDetail(_renderer, _scene, _camera, geometry) {
+  geometry.setDrawRange(0, geometry.userData.detailCount);
+}
+
 /**
  * Builds a large rounded canopy tree assembled from hundreds of individually
  * oriented, instanced leaf plates (plus matching outline plates and 5 support
@@ -165,15 +219,7 @@ export function leafballtree(biome) {
       tipCurlExp: 1.45,
       edgeCurlStrength: 0.010,
     };
-    const leafGeo = pooled("leafballtree.leaf.geo", () =>
-      buildLeafGeo({
-        ...leafProfile,
-        widthSegs: 8,
-        centerRibLift: 0.030,
-        secondaryRibLift: 0.018,
-        secondaryRibFrequency: 8.5,
-      })
-    );
+    const leafGeo = pooled("leafballtree.leaf.geo", () => buildCanopyLeaf(leafProfile));
     const leafOutlineGeo = pooled("leafballtree.leaf.outline.geo", () => {
       // The unlit backing only needs both edges and a spine. Match every
       // length sample so the contour stays registered as the tip flutters.
@@ -284,16 +330,25 @@ export function leafballtree(biome) {
         g.add(outline);
       }
     }
+    const [shadow, mid, light] = palette.leaves.map((color) => new THREE.Color(color));
     const leafTint = new THREE.Color();
+    const warmth = new THREE.Color();
     for (let i = 0; i < leafBuckets.length; i++) {
       const leaves = makeInstancedLeafBatch(leafGeo, leafMats[i], leafBuckets[i], !useCanopyShadowProxy);
       if (!leaves) continue;
-      // The seeded positions give each crown a different pattern of warm
-      // and cool clusters without advancing the world's random sequence.
+      leaves.onBeforeRender = selectLeafDetail;
+      leaves.onAfterRender = restoreLeafDetail;
+      // Instance colors carry the full palette blend. Each material keeps
+      // its own specular tint, shading and wind without tinting it twice.
+      leaves.material.color.set(0xffffff);
       for (let j = 0; j < leaves.count; j++) {
         const m = leafBuckets[i][j].elements;
         const tone = 0.65 * Math.sin(m[12] * 6 + m[13] * 4 + m[14] * 3) + 0.35 * Math.cos(j * 2.4);
-        leaves.setColorAt(j, leafTint.setRGB(1 + tone * 0.21, 1 + tone * 0.11, 1 - tone * 0.08));
+        const height = (m[13] - canopyCenter.y) / canopyRadius.y + tone * 0.10;
+        leafTint.copy(shadow).lerp(mid, THREE.MathUtils.smoothstep(height, -0.60, 0.05))
+          .lerp(light, THREE.MathUtils.smoothstep(height, 0.39, 1.03));
+        warmth.setRGB(1 + tone * 0.21, 1 + tone * 0.11, 1 - tone * 0.08);
+        leaves.setColorAt(j, leafTint.multiply(warmth));
       }
       g.add(leaves);
     }

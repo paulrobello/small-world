@@ -8,6 +8,7 @@
 // for veins to read beyond the texture maps.
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
+import { mulberry32 } from '../src/seed.js';
 
 globalThis.__APP_VERSION__ = 'test';
 globalThis.window = { location: { search: '' }, matchMedia: () => ({ matches: false }) };
@@ -76,7 +77,7 @@ const leafGeo = leafBatch.geometry;
 const outlineBatch = tree.children.find((c) => c.isInstancedMesh && c.renderOrder === -1);
 assert.equal(outlineBatch.count, leafBatch.count, 'outline and fill should cover the same leaves');
 assert.deepEqual(outlineBatch.instanceMatrix.array, leafBatch.instanceMatrix.array);
-assert.equal(outlineBatch.geometry.index.count, leafGeo.index.count / 4, 'the outline should omit the interior rib grid');
+assert.equal(outlineBatch.geometry.index.count, leafGeo.drawRange.count / 4, 'the outline should omit the interior rib grid');
 assert.equal(leafBatch.instanceColor.count, leafBatch.count);
 assert.ok(new Set(leafBatch.instanceColor.array.filter((_, i) => i % 3 === 0)).size > 1,
   'leaves in a single canopy band should vary in tone');
@@ -106,6 +107,42 @@ assert(
 );
 assert.equal(leafBatch.material.flatShading, false, 'leafballtree leaves should use smooth shading, not flat plates.');
 
+const camera = new THREE.PerspectiveCamera(38, 1, 0.03, 400);
+const full = { start: 0, count: 14 * 8 * 6 };
+const orbit = { start: full.count, count: 14 * 4 * 6 };
+assert.equal(leafGeo.index.count, full.count + orbit.count);
+const orbitVertices = new Set(leafGeo.index.array.slice(orbit.start));
+for (let row = 0; row <= 14; row++) {
+  for (const col of [0, 4, 8]) {
+    assert.ok(orbitVertices.has(row * 9 + col), 'orbit must retain every edge and spine sample');
+  }
+}
+function checkDraw(distance, scale, range) {
+  tree.scale.setScalar(scale);
+  tree.updateMatrixWorld(true);
+  camera.position.z = distance;
+  camera.updateMatrixWorld(true);
+  for (const batch of tree.children.filter(c => c.isInstancedMesh && c.renderOrder !== -1)) {
+    assert.equal(batch.geometry, leafGeo);
+    batch.onBeforeRender(null, null, camera, leafGeo);
+    assert.deepEqual(leafGeo.drawRange, range);
+    batch.onAfterRender(null, null, camera, leafGeo);
+    assert.deepEqual(leafGeo.drawRange, full, 'shared geometry must be restored for shadows and picking');
+  }
+}
+checkDraw(4, 1, full);
+checkDraw(40, 1, orbit);
+checkDraw(40, 5, full);
+checkDraw(4, 1, full);
+const ray = new THREE.Raycaster(new THREE.Vector3(0, tree.userData.obstacleTopY - 0.9, 3), new THREE.Vector3(0, 0, -1));
+const hits = ray.intersectObject(tree).filter(hit => hit.object.geometry === leafGeo);
+assert.ok(hits.length && hits.every(hit => hit.faceIndex < full.count / 3), 'picking uses only detailed triangles');
+
+const shade = new THREE.Color(golden.leafballTreePalette.leaves[0]);
+const greens = leafBatch.instanceColor.array.filter((_, i) => i % 3 === 1);
+assert.ok(Math.max(...greens) > shade.g * 1.11, 'upper shade rows must blend toward the midtone beyond the warmth variation');
+assert.ok(Math.max(...greens.slice(-10)) <= shade.g * 1.111, 'the lowest row keeps its bronze color');
+
 // Direct construction coverage for the two PBR helpers themselves: both
 // build a full MeshPhysicalMaterial with normal/roughness/specular maps
 // when PBR details are enabled, and fall back to a plain
@@ -119,6 +156,31 @@ assert(leafMat.normalMap?.isTexture && leafMat.roughnessMap?.isTexture && leafMa
   'leafballtree leaf PBR should generate normal, roughness, and specular intensity maps.');
 
 state.userSettings.pbrDetails = false;
+withIsolatedFloraPool(() => {
+  const random = Math.random;
+  const rng = mulberry32(6);
+  let rolls = 0;
+  try {
+    Math.random = () => { rolls++; return rng(); };
+    const original = FLORA_BUILDERS.leafballtree(golden);
+    assert.equal(rolls, 1535, 'cold leafball tree should preserve the seeded stream');
+    rolls = 0;
+    FLORA_BUILDERS.leafballtree(golden);
+    assert.equal(rolls, 1499, 'warm leafball tree should preserve the seeded stream');
+    rolls = 0;
+    const preview = original.clone(true);
+    preview.traverse(child => {
+      if (child.geometry) child.geometry = child.geometry.clone();
+      if (child.material) child.material = child.material.clone();
+      if (child.isInstancedMesh && child.renderOrder !== -1) {
+        assert.deepEqual(child.geometry.drawRange, full, 'detached previews must draw a single surface');
+      }
+    });
+    assert.equal(rolls, 244, 'portal clone should preserve the seeded stream');
+  } finally {
+    Math.random = random;
+  }
+});
 const fallbackTrunk = makeLeafballTreeTrunkPBRMaterial({ color: '#7a5230' });
 assert.equal(
   fallbackTrunk.type,

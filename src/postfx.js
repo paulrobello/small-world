@@ -102,17 +102,19 @@ const _bloomUpsampleShader = {
     uniform float uScatter;
     varying vec2 vUv;
     void main() {
-      vec2 t = uTexel;
-      vec3 col = texture2D(tDiffuse, vUv).rgb * 4.0;
-      col += texture2D(tDiffuse, vUv + vec2( t.x, 0.0)).rgb * 2.0;
-      col += texture2D(tDiffuse, vUv + vec2(-t.x, 0.0)).rgb * 2.0;
-      col += texture2D(tDiffuse, vUv + vec2(0.0,  t.y)).rgb * 2.0;
-      col += texture2D(tDiffuse, vUv + vec2(0.0, -t.y)).rgb * 2.0;
-      col += texture2D(tDiffuse, vUv + t).rgb;
-      col += texture2D(tDiffuse, vUv - t).rgb;
-      col += texture2D(tDiffuse, vUv + vec2( t.x, -t.y)).rgb;
-      col += texture2D(tDiffuse, vUv + vec2(-t.x,  t.y)).rgb;
-      gl_FragColor = vec4(col * (1.0 / 16.0) * uScatter, 1.0);
+      // At subtexel phase f, the linear-filtered 1:2:1 tent spans four
+      // texels with weights (1-f, 2-f, 1+f, f)/4. Pair adjacent weights
+      // into one linear fetch each, even for odd-sized destination mips.
+      vec2 p = vUv / uTexel - 0.5;
+      vec2 f = fract(p);
+      vec2 center = (floor(p) + 0.5) * uTexel;
+      vec2 right = 1.0 + 2.0 * f;
+      vec2 lo = center - uTexel * (1.0 - f) / (4.0 - right);
+      vec2 hi = center + uTexel * (1.0 + f / right);
+      vec2 w = right * 0.25;
+      vec3 a = mix(texture2D(tDiffuse, lo).rgb, texture2D(tDiffuse, vec2(hi.x, lo.y)).rgb, w.x);
+      vec3 b = mix(texture2D(tDiffuse, vec2(lo.x, hi.y)).rgb, texture2D(tDiffuse, hi).rgb, w.x);
+      gl_FragColor = vec4(mix(a, b, w.y) * uScatter, 1.0);
     }
   `,
 };
@@ -380,7 +382,11 @@ const _depthFXShader = {
       }
 
       if (uBloomStrength > 0.001) {
-        base.rgb += texture2D(tBloom, vUv).rgb * uBloomStrength;
+        // Roll off dense halos together across RGB so warm cores keep
+        // their hue. Faint spill and the scene's own HDR lighting pass through.
+        vec3 glow = texture2D(tBloom, vUv).rgb * uBloomStrength;
+        float peak = max(glow.r, max(glow.g, glow.b));
+        base.rgb += glow * inversesqrt(1.0 + peak * peak);
       }
       gl_FragColor = base;
     }
