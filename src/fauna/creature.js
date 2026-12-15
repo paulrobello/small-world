@@ -134,6 +134,49 @@ function shapeFin(geo, base, side) {
   geo.computeVertexNormals();
 }
 
+// Span, chord and highlight along the rim, then the upper and lower ridges.
+// Keep the same twelve jittered vertices as the original wings so subsequent
+// creatures and their clones consume the same seeded stream.
+const WING_PROFILE = [
+  [0, 0, 0], [0.26, 0.12, 0.14], [0.56, 0.16, 0.42], [0.75, 0.13, 0.85],
+  [0.82, 0.03, 1], [0.78, -0.10, 0.76], [0.62, -0.15, 0.32],
+  [0.56, -0.22, 0.72], [0.41, -0.23, 0.38], [0.19, -0.12, 0.04],
+  [0.45, -0.02, 0.52], [0.45, -0.02, 0.12],
+];
+
+/**
+ * @param {THREE.BufferGeometry} geo
+ * @param {THREE.Color} base
+ * @param {number} side
+ * @param {boolean} bee
+ */
+function shapeWing(geo, base, side, bee) {
+  const p = geo.attributes.position;
+  const colors = [];
+  const indices = [];
+  const tip = new THREE.Color(bee ? 0xe6fcff : 0xfff1cc);
+  const tint = new THREE.Color();
+  for (let i = 0; i < WING_PROFILE.length; i++) {
+    const [span, chord, highlight] = WING_PROFILE[i];
+    const lift = i === 10 ? 0.055 : i === 11 ? -0.035 : 0;
+    p.setXYZ(i,
+      side * (span - 0.38) + p.getX(i) * 0.05,
+      lift + span * 0.07 + p.getY(i) * 0.035,
+      chord * (bee ? 0.76 : 1) - span * span * (bee ? 0.32 : 0.19) + p.getZ(i) * 0.05
+    );
+    tint.copy(base).lerp(tip, highlight * 0.88);
+    colors.push(tint.r, tint.g, tint.b);
+    if (i < 10) {
+      const next = (i + 1) % 10;
+      if (side > 0) indices.push(10, i, next, 11, next, i);
+      else indices.push(10, next, i, 11, i, next);
+    }
+  }
+  geo.setIndex(indices);
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+}
+
 /**
  * Build one creature: body/belly/eyes/antennae, walker legs+feet or flier
  * wings (or fish fins, or bumblebee legs+stinger), optional fur shells, and
@@ -320,7 +363,7 @@ export function makeCreature(biome, opts = {}) {
 
   // belly highlight
   const belly = new THREE.Mesh(
-    new THREE.SphereGeometry(0.28, 10, isFish ? 6 : 8),
+    new THREE.SphereGeometry(0.28, 10, 6),
     new THREE.MeshStandardMaterial({
       name: flies ? "flier.belly.mat.smooth" : "walker.belly.mat.smooth",
       color: bodyCol.clone().offsetHSL(0, -0.2, 0.18),
@@ -351,8 +394,8 @@ export function makeCreature(biome, opts = {}) {
         roughness: 0.3,
       }))
     : pooled("pupil.mat", makePupilMaterial);
-  const eyeGeo = pooled("eye.geo", () => new THREE.SphereGeometry(0.11, 10, 8));
-  const pupilGeo = pooled("pupil.geo", () => new THREE.SphereGeometry(0.05, 8, 6));
+  const eyeGeo = pooled("eye.geo", () => new THREE.SphereGeometry(0.11, 10, 6));
+  const pupilGeo = pooled("pupil.geo", () => new THREE.SphereGeometry(0.05, 8, 5));
   const eyeParts = [];
   for (const sign of [-1, 1]) {
     const eye = new THREE.Mesh(eyeGeo, eyeMat);
@@ -463,9 +506,9 @@ export function makeCreature(biome, opts = {}) {
         lureStalk.add(lureOrb);
       }
     } else {
-      // wings — flattened ellipsoid icospheres on hinge groups
+      const wingBase = isBumblebee ? new THREE.Color(0x86add4) : bodyCol.clone().offsetHSL(0, -0.1, 0.04);
       const wingMat = new THREE.MeshStandardMaterial({
-        color: isBumblebee ? 0xccccdd : bodyCol.clone().offsetHSL(0, -0.15, 0.12),
+        vertexColors: true,
         flatShading: true,
         roughness: isBumblebee ? 0.3 : 0.45,
         side: THREE.DoubleSide,
@@ -479,7 +522,7 @@ export function makeCreature(biome, opts = {}) {
           new THREE.IcosahedronGeometry(0.18, 0),
           0.04
         );
-        wingGeo.scale(2.4, 0.18, 1.1);
+        shapeWing(wingGeo, wingBase, side, isBumblebee);
         const wing = new THREE.Mesh(wingGeo, wingMat);
         wing.position.set(side * 0.38, 0, 0);
         wing.castShadow = true;
@@ -565,7 +608,17 @@ export function makeCreature(biome, opts = {}) {
       g.translate(0, -0.5, 0);
       return g;
     });
-    const footGeo = pooled("foot.geo", () => new THREE.SphereGeometry(0.085, 6, 6));
+    const footGeo = pooled("foot.geo", () => {
+      const g = new THREE.SphereGeometry(0.085, 6, 4, Math.PI / 6);
+      const p = g.attributes.position;
+      // Keep the smooth sphere normals across UV seams and the sole at -0.085.
+      for (let i = 0; i < p.count; i++) {
+        const z = p.getZ(i);
+        p.setX(i, p.getX(i) * (1 + z * 2));
+        if (p.getY(i) < 0) p.setY(i, Math.min(-0.078, p.getY(i)));
+      }
+      return g;
+    });
 
     const footPositions = [
       [-0.18, 0.18],

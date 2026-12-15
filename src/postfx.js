@@ -388,6 +388,25 @@ const _depthFXShader = {
 };
 
 /**
+ * Hold the target's optical depth steady beyond the normal orbit range.
+ * Both fog passes must use the same distance scale, even when time is paused.
+ * @param {THREE.FogExp2} fog
+ * @param {number} distanceScale - camera distance relative to the normal orbit
+ * @param {ShaderPass} [depthPass] - absent under LOWFX
+ * @param {number} [eyeLevel] - additional thinning for first-person cloud views
+ */
+export function updateOrbitFog(fog, distanceScale, depthPass, eyeLevel = 1) {
+  // A new biome can be rendered while paused, before its first day/night update.
+  fog._baseDensity ??= fog.density;
+  const scale = Math.max(1, distanceScale);
+  fog.density = fog._baseDensity * eyeLevel / scale;
+  if (depthPass) {
+    depthPass.uniforms.uFogNear.value = _depthFXShader.uniforms.uFogNear.value * scale;
+    depthPass.uniforms.uFogFar.value = _depthFXShader.uniforms.uFogFar.value * scale;
+  }
+}
+
+/**
  * Build the post-processing pipeline: an EffectComposer chain (combined
  * depth-FX and bloom composite → optional tilt-shift → ACES/sRGB output)
  * plus a separate depth pre-pass render target kept OUTSIDE the composer's

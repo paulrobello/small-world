@@ -6,7 +6,7 @@ import * as THREE from 'three';
 globalThis.__APP_VERSION__ = 'test';
 globalThis.window = { innerWidth: 1280, innerHeight: 800, location: { search: '' } };
 
-const { initPostFX } = await import('../src/postfx.js');
+const { initPostFX, updateOrbitFog } = await import('../src/postfx.js');
 const { state } = await import('../src/state.js');
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x664433, 0.01);
@@ -62,9 +62,30 @@ assert.equal(draws.length, 3, 'Bloom opt-out must skip the capture and entire mi
 assert.ok(draws[1].uniforms.uFogColor.value.equals(scene.fog.color), 'Fog should follow dusk and night');
 assert.equal(draws[2].uniforms.uExposure.value, renderer.toneMappingExposure);
 
+// Hold the island center's haze constant across zoom, including repeated
+// paused renders and the return to a near camera.
+for (const scale of [0.25, 1, 2, 2, 1]) {
+  updateOrbitFog(scene.fog, scale, fx.depthFXPass);
+  const expected = Math.max(1, scale);
+  assert.equal(scene.fog.density, 0.01 / expected);
+  assert.equal(fx.depthFXPass.uniforms.uFogNear.value, 42 * expected);
+  assert.equal(fx.depthFXPass.uniforms.uFogFar.value, 160 * expected);
+}
+scene.fog = new THREE.FogExp2(0x123456, 0.02);
+updateOrbitFog(scene.fog, 2, fx.depthFXPass);
+assert.equal(scene.fog.density, 0.01, 'Paused regeneration uses the new biome density');
+updateOrbitFog(scene.fog, 0.1, fx.depthFXPass, 0.55);
+assert.equal(scene.fog.density, 0.02 * 0.55, 'Cloud stroll adjusts the unscaled baseline');
+updateOrbitFog(scene.fog, 2);
+assert.equal(scene.fog.density, 0.01, 'Low-effects mode has no depth pass');
+
 fx.setOutline(false);
 fx.setAo(false);
 fx.setDepthFog(false);
+scene.fog._baseDensity = 0;
+updateOrbitFog(scene.fog, 2, fx.depthFXPass);
+assert.equal(scene.fog.density, 0);
+assert.equal(fx.depthFXPass.uniforms.uFogStrength.value, 0);
 assert.equal(fx.isActive(), false);
 fx.setTiltShift(true);
 fx.onResize(640, 480);

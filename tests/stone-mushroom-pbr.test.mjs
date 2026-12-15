@@ -147,6 +147,18 @@ assert(mushroomCap, 'mushroom flora should have a cap mesh.');
 assert.equal(mushroomCap.material.type, 'MeshPhysicalMaterial', 'Mushroom cap flora should build through the mushroom cap PBR helper.');
 assert.equal(mushroomCap.material.shadowSide, THREE.DoubleSide, 'Mushroom cap materials should keep front-side rendering but cast double-sided shadows so cap undersides affect the shadow map.');
 
+const cap = mushroomCap.geometry;
+cap.computeBoundingBox();
+assert(Math.abs(cap.boundingBox.max.y - mushroom.userData.capTopY) < 1e-6);
+assert.equal(mushroom.userData.perchWind.localY, mushroom.userData.capTopY);
+assert(mushroomCap.material.vertexColors);
+assert(cap.attributes.color.getY(0) > cap.attributes.color.getY(cap.attributes.color.count - 1));
+assert.equal(cap.attributes.uv.getX(0), 0.5);
+assert.equal(cap.attributes.uv.getY(0), 0.5);
+const gills = mushroom.children.find(c => c.geometry.userData.normalsFaceDown);
+assert.equal(gills.geometry.attributes.position.count, 1 + 2 * cap.parameters.widthSegments);
+assert(mushroom.children.reduce((n, part) => n + part.geometry.index.count, 0) <= 204 * 3);
+
 const bigmushroom = withIsolatedFloraPool(() => FLORA_BUILDERS.bigmushroom(golden));
 assert(
   bigmushroom.children.some((c) => c.material?.emissiveMap?.isTexture),

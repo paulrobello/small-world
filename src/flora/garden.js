@@ -29,7 +29,7 @@ export function dandylion(biome) {
       );
     }
     const stemGeo = pooled("dandylion.stem.geo", () => {
-      const geo = new THREE.CylinderGeometry(0.011, 0.022, DANDYLION_STEM_H, 12, 8).translate(0, DANDYLION_STEM_H / 2, 0);
+      const geo = new THREE.CylinderGeometry(0.011, 0.022, DANDYLION_STEM_H, 7, 5).translate(0, DANDYLION_STEM_H / 2, 0);
       const pos = geo.attributes.position;
       for (let i = 0; i < pos.count; i++) {
         const t = pos.getY(i) / DANDYLION_STEM_H;
@@ -52,12 +52,12 @@ export function dandylion(biome) {
     stem.castShadow = castMicroShadow;
     g.add(stem);
 
-    const leafGeo = pooled("dandylion.baseleaf.geo", () =>
-      buildLeafGeo({
+    const leafGeo = pooled("dandylion.baseleaf.geo", () => {
+      const geo = buildLeafGeo({
         lengthSegs: 8,
-        widthSegs: 5,
+        widthSegs: 4,
         length: 0.44,
-        maxWidth: 0.115,
+        maxWidth: 0.132,
         minWidth: 0.010,
         profileExp: 0.54,
         taperEnd: 0.34,
@@ -69,12 +69,27 @@ export function dandylion(biome) {
         centerRibLift: 0.018,
         secondaryRibLift: 0.010,
         secondaryRibFrequency: 6.0,
-      })
-    );
+      });
+      const { position, uv } = geo.attributes;
+      const colors = new THREE.BufferAttribute(new Float32Array(position.count * 3), 3);
+      for (let i = 0; i < position.count; i++) {
+        const t = uv.getY(i);
+        const rib = uv.getX(i) === 0.5;
+        if (Math.abs(uv.getX(i) - 0.5) === 0.5 && (t * 8) % 2) {
+          position.setX(i, position.getX(i) * 0.72);
+        }
+        const light = 0.64 + 0.5 * t + (rib ? 0.34 : 0);
+        colors.setXYZ(i, light * (rib ? 1.25 : 1), light, light * 0.86);
+      }
+      geo.setAttribute("color", colors);
+      geo.computeVertexNormals();
+      return geo;
+    });
     const leafMat = pooled("dandylion.baseleaf.mat", () =>
       applyWindSway(
         new THREE.MeshStandardMaterial({
           color: dandyPalette.leaf,
+          vertexColors: true,
           side: THREE.DoubleSide,
           flatShading: false,
           roughness: 0.86,
@@ -86,6 +101,11 @@ export function dandylion(biome) {
     const leafHeightStart = 0.20;
     const leafHeightGap = 0.18 / Math.max(1, baseLeafCount - 1);
     const basis = new THREE.Matrix4();
+    const rotation = new THREE.Quaternion();
+    const tilt = new THREE.Euler();
+    const variation = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    let leaves;
     for (let i = 0; i < baseLeafCount; i++) {
       const a = (i / baseLeafCount) * Math.PI * 2 + Math.random() * 0.35;
       const outward = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
@@ -97,30 +117,32 @@ export function dandylion(biome) {
       zAxis.copy(xAxis).cross(yAxis).normalize();
       basis.makeBasis(xAxis, yAxis, zAxis);
 
-      const leaf = new THREE.Mesh(leafGeo, leafMat);
+      // The batch replaces the first leaf exactly at its mesh UUID roll.
+      if (i === 0) leaves = new THREE.InstancedMesh(leafGeo, leafMat, baseLeafCount);
+      else skipFloraUUIDs(1);
       const attachT = leafHeightStart + i * leafHeightGap + Math.random() * 0.012;
       const attachPos = dandylionStemOffset(attachT);
-      leaf.position.copy(attachPos);
-      leaf.quaternion.setFromRotationMatrix(basis);
+      rotation.setFromRotationMatrix(basis);
       const leafPitchVariation = (Math.random() - 0.5) * 0.34;
       const leafYawVariation = (Math.random() - 0.5) * 0.18;
       const leafRollVariation = (Math.random() - 0.5) * 0.28;
-      leaf.rotateX(leafPitchVariation);
-      leaf.rotateY(leafYawVariation);
-      leaf.rotateZ(leafRollVariation);
-      leaf.scale.setScalar(0.82 + Math.random() * 0.28);
-      leaf.castShadow = castMicroShadow;
-      g.add(leaf);
+      tilt.set(leafPitchVariation, leafYawVariation, leafRollVariation);
+      rotation.multiply(variation.setFromEuler(tilt));
+      scale.setScalar(0.82 + Math.random() * 0.28);
+      leaves.setMatrixAt(i, basis.compose(attachPos, rotation, scale));
     }
+    leaves.castShadow = castMicroShadow;
+    g.add(leaves);
+    g.userData.mergedPreviewParts = baseLeafCount - 1;
 
     const coreGeo = pooled("dandylion.core.geo", () =>
-      new THREE.SphereGeometry(0.070, 16, 12).scale(1, 0.82, 1).translate(0, DANDYLION_STEM_H, 0)
+      new THREE.SphereGeometry(0.070, 10, 6).scale(1, 0.82, 1).translate(0, DANDYLION_STEM_H, 0)
     );
     const glow = !!biome.glowFlowers;
     const coreMat = pooled("dandylion.core.mat.smooth", () =>
       applyDandylionHeadWind(
         new THREE.MeshStandardMaterial({
-          color: "#ece0b8",
+          color: "#edb657",
           emissive: glow ? new THREE.Color(biome.accent).multiplyScalar(0.32) : 0x000000,
           emissiveIntensity: glow ? 0.55 : 0,
           flatShading: false,
@@ -137,7 +159,7 @@ export function dandylion(biome) {
     const sporeCount = 288;
     const goldenAngle = Math.PI * (3 - Math.sqrt(5));
     const fuzzInnerRadius = 0.050;
-    const fuzzOuterRadius = 0.152;
+    const fuzzOuterRadius = 0.194;
     const linePositions = new Float32Array(sporeCount * 2 * 3);
     const lineSeeds = new Float32Array(sporeCount * 2);
     const sporePositions = new Float32Array(sporeCount * 3);
@@ -152,17 +174,17 @@ export function dandylion(biome) {
       const y = 1 - (i / (sporeCount - 1)) * 2;
       const r = Math.sqrt(Math.max(0, 1 - y * y));
       const a = i * goldenAngle;
-      const wobble = 0.92 + Math.random() * 0.18;
+      const wobble = 0.90 + Math.random() * 0.20;
       v.set(Math.cos(a) * r, y * 0.92, Math.sin(a) * r).normalize();
-      const root = v.clone().multiplyScalar(fuzzInnerRadius);
-      const tip = v.clone().multiplyScalar(fuzzOuterRadius * wobble);
-      root.y += DANDYLION_STEM_H;
-      tip.y += DANDYLION_STEM_H;
-
-      linePositions.set([root.x, root.y, root.z, tip.x, tip.y, tip.z], i * 6);
+      v.multiplyScalar(fuzzInnerRadius);
+      v.toArray(linePositions, i * 6);
+      linePositions[i * 6 + 1] += DANDYLION_STEM_H;
+      v.multiplyScalar(fuzzOuterRadius * wobble / fuzzInnerRadius);
+      v.y += DANDYLION_STEM_H;
+      v.toArray(linePositions, i * 6 + 3);
       lineSeeds[i * 2] = i * 0.173;
       lineSeeds[i * 2 + 1] = i * 0.173 + 0.37;
-      sporePositions.set([tip.x, tip.y, tip.z], i * 3);
+      v.toArray(sporePositions, i * 3);
       sporeSeeds[i] = i * 0.173 + 0.71;
       sporeSizes[i] = 4.2 + Math.random() * 4.2;
     }
@@ -271,7 +293,9 @@ export function dandylion(biome) {
             vec2 c = gl_PointCoord - 0.5;
             float d = length(c);
             if (d > 0.5) discard;
-            float soft = smoothstep(0.5, 0.08, d);
+            float soft = 1.0 - smoothstep(0.07, 0.5, d);
+            float tuft = 1.0 - smoothstep(0.0, 0.065, min(abs(c.x), abs(c.y)));
+            soft = mix(soft, sqrt(soft), tuft);
             float twinkle = 0.82 + 0.18 * sin(vSeed * 13.0);
             gl_FragColor = vec4(uColor * twinkle, soft * uOpacity);
           }
@@ -334,7 +358,7 @@ export function dandylion(biome) {
             vec2 c = gl_PointCoord - 0.5;
             float d = length(c);
             if (d > 0.5) discard;
-            float soft = smoothstep(0.5, 0.08, d);
+            float soft = 1.0 - smoothstep(0.08, 0.5, d);
             float twinkle = 0.86 + 0.14 * sin(vSeed * 41.0);
             gl_FragColor = vec4(uColor * twinkle, soft * uOpacity * vDriftAlpha);
           }
@@ -441,8 +465,12 @@ export function mushroom(biome) {
     // nearly uniform across each piece and the cap reads as rigid.
     const MUSH_WIND = 0.9;
     const STEM_TOP = 0.35;
+    const rimY = STEM_TOP + 0.01;
+    const capRadius = 0.308;
+    const capHeight = 0.198;
+    const rimSegments = 12;
     const stemGeo = pooled("mushroom.stem.geo", () =>
-      makeMushroomStemGeometry(0.35, { baseRadius: 0.095, topRadius: 0.066, bulbRadius: 0.040, radialSegments: 7 })
+      makeMushroomStemGeometry(STEM_TOP, { baseRadius: 0.095, topRadius: 0.066, bulbRadius: 0.040, radialSegments: 7, heightSegments: 5 })
     );
     const stemMat = pooled("mushroom.stem.mat.smooth", () =>
       applyWindSway(
@@ -456,18 +484,29 @@ export function mushroom(biome) {
     const stem = new THREE.Mesh(stemGeo, stemMat);
     stem.castShadow = true;
     g.add(stem);
-    const capGeo = pooled("mushroom.cap.geo", () =>
-      new THREE.SphereGeometry(0.22, 8, 6, 0, Math.PI * 2, 0, Math.PI / 2)
-        .scale(1.4, 0.9, 1.4)
-        .translate(0, STEM_TOP + 0.01, 0)
-    );
+    const capGeo = pooled("mushroom.cap.geo", () => {
+      const geo = new THREE.SphereGeometry(1, rimSegments, 4, 0, Math.PI * 2, 0, Math.PI / 2);
+      const { position, uv } = geo.attributes;
+      const colors = new THREE.BufferAttribute(new Float32Array(position.count * 3), 3);
+      for (let i = 0; i < position.count; i++) {
+        const x = position.getX(i);
+        const z = position.getZ(i);
+        const t = position.getY(i);
+        // Cap maps are radial, with the crown at the centre of the texture.
+        uv.setXY(i, 0.5 + x * 0.5, 0.5 + z * 0.5);
+        const light = 0.56 + 0.68 * t;
+        colors.setXYZ(i, light + 0.15, light, light * (1.08 - 0.26 * t));
+      }
+      geo.setAttribute("color", colors);
+      return geo.scale(capRadius, capHeight, capRadius).translate(0, rimY, 0);
+    });
     const capColor = new THREE.Color(biome.accent).offsetHSL(
       (Math.random() - 0.5) * 0.06,
       (Math.random() - 0.5) * 0.15,
       (Math.random() - 0.5) * 0.10
     );
     const capMat = applyWindSway(
-      makeMushroomCapPBRMaterial({ color: capColor, roughness: 0.6 }),
+      makeMushroomCapPBRMaterial({ color: capColor, vertexColors: true, roughness: 0.6 }),
       MUSH_WIND
     );
     enableMushroomCapShadowUnderside(capMat);
@@ -476,17 +515,12 @@ export function mushroom(biome) {
     g.add(cap);
     // Underside disc — closes the hemisphere so looking up under the cap
     // from first-person stroll doesn't see through into empty space.
-    // Rotation/scale are baked into the geometry so the wind shader sees a
-    // uniform transformed.y = STEM_TOP across every vertex.
     const undersideGeo = pooled("mushroom.underside.geo", () =>
-      makeMushroomUndersideGeometry(0.22 * 1.4, 0.22 * 1.4, STEM_TOP + 0.01, 12)
+      makeMushroomUndersideGeometry(capRadius, capRadius, rimY, rimSegments, { bevelDrop: 0.012, innerRimInset: 0.925 })
     );
     const underside = new THREE.Mesh(undersideGeo, undersideMat);
     g.add(underside);
-    // Local Y of the cap top so world.js can register an accurate perch
-    // spot for fliers. Sphere radius 0.22 with Y-scale 0.9 puts the apex at
-    // cap.position.y + 0.22*0.9.
-    g.userData.capTopY = 0.36 + 0.22 * 0.9;
+    g.userData.capTopY = rimY + capHeight;
     g.userData.perchWind = { strength: MUSH_WIND, localY: g.userData.capTopY };
     addGroveMushroomFamily(g, biome, { radius: 0.42, count: 2, capY: g.userData.capTopY });
     return g;

@@ -8,6 +8,7 @@
 // greps since GLSL content and files owned by other agents aren't
 // introspectable this way.
 import assert from 'node:assert/strict';
+import { Matrix4 } from 'three';
 import { readFileSync } from 'node:fs';
 import { BIOMES, FLOWER_DENSITY } from '../src/biomes.js';
 
@@ -67,13 +68,18 @@ assert.equal(stem.geometry.parameters.height, 0.92, 'Dandy lion stem should be 0
 const core = dandy.children.find((c) => c.isMesh && c.geometry.type === 'SphereGeometry');
 assert(core, 'Dandy lion should have a center head/core mesh.');
 
-const leaves = dandy.children.filter((c) => c.isMesh && c !== stem && c !== core);
-assert.equal(leaves.length, 5, 'Dandy lion should have exactly five leaves.');
-const leafRotations = leaves.map((leaf) => leaf.rotation.x);
-assert(
-  new Set(leafRotations).size > 1,
-  'Dandy lion leaves should vary in pitch rather than all sharing one rotation.'
-);
+const leaves = dandy.children.find((c) => c.isInstancedMesh);
+assert.equal(leaves.count, 5, 'Dandy lion should have exactly five leaves in one draw.');
+assert.equal(dandy.children.length, 6);
+assert(leaves.material.vertexColors);
+const matrix = new Matrix4();
+const pitches = new Set();
+for (let i = 0; i < leaves.count; i++) {
+  leaves.getMatrixAt(i, matrix);
+  pitches.add(matrix.elements[5] / Math.cbrt(matrix.determinant()));
+}
+assert(pitches.size > 1, 'Leaf tips should tilt at different angles.');
+assert(stem.geometry.index.count + leaves.count * leaves.geometry.index.count + core.geometry.index.count <= 504 * 3);
 
 const fuzzLines = dandy.children.find((c) => c.type === 'LineSegments');
 assert(fuzzLines, 'Dandy lion fuzz should render loose fibers as line segments, not instanced mesh geometry.');
@@ -92,9 +98,16 @@ assert.deepEqual(
   'Dandy lion should have 288 attached spores and a small stream of 6 detached spores.'
 );
 assert(
-  dandy.children.every((c) => c.type !== 'InstancedMesh' && c.geometry?.type !== 'IcosahedronGeometry'),
+  dandy.children.every((c) => c === leaves || (!c.isInstancedMesh && c.geometry?.type !== 'IcosahedronGeometry')),
   'Dandy lion fuzz should not use instanced mesh puff geometry.'
 );
+
+const tips = pointClouds.find((cloud) => cloud.geometry.attributes.position.count === 288).geometry.attributes.position;
+const fibers = fuzzLines.geometry.attributes.position;
+for (let i = 0; i < tips.count; i++) {
+  assert(Math.hypot(tips.getX(i), tips.getY(i) - dandy.userData.flowerSpotY, tips.getZ(i)) > 0.17);
+  for (const axis of ['getX', 'getY', 'getZ']) assert.equal(fibers[axis](i * 2 + 1), tips[axis](i));
+}
 
 const palette = getDandylionFloraPalette(golden);
 assert.equal(
@@ -102,7 +115,7 @@ assert.equal(
   palette.stem.getHex(),
   'Dandy lion stem should adopt the biome flora palette instead of a fixed green color.'
 );
-const leafMat = leaves[0].material;
+const leafMat = leaves.material;
 assert.equal(
   leafMat.color.getHex(),
   palette.leaf.getHex(),
@@ -112,7 +125,7 @@ assert.equal(
 const castMicroShadow = shouldCastMicroFloraShadow(golden);
 assert.equal(stem.castShadow, castMicroShadow, 'Dandy lion stem should respect the biome micro-flora shadow LOD flag.');
 assert(
-  leaves.every((leaf) => leaf.castShadow === castMicroShadow),
+  leaves.castShadow === castMicroShadow,
   'Dandy lion leaves should respect the biome micro-flora shadow LOD flag.'
 );
 assert.equal(core.castShadow, castMicroShadow, 'Dandy lion head should respect the biome micro-flora shadow LOD flag.');

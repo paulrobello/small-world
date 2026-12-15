@@ -12,7 +12,7 @@ globalThis.document = {
 };
 
 const { state, disposeGroup } = await import('../src/state.js');
-const { makeCloudLayer, makeStarfield, makeAurora, stepClouds } = await import('../src/sky.js');
+const { makeCloudLayer, makeStarfield, makeAurora, makeIslandEdgeMist, stepClouds } = await import('../src/sky.js');
 const { makeWaterReflection, disposeWaterReflection } = await import('../src/reflection.js');
 const { setSceneRef, updateDayNight } = await import('../src/world.js');
 const coral = BIOMES.find(b => b.id === 'coral');
@@ -92,4 +92,28 @@ disposeWaterReflection(reflected);
 disposeGroup(layer);
 const regenerated = buildWithDraws(573, () => makeCloudLayer(coral));
 assert.notEqual(regenerated.material.map, layer.material.map);
+
+const center = { cx: 3, cz: -4, radius: 46.2, visualRadius: 54.516 };
+state.currentLayout = { centers: [center] };
+const mist = buildWithDraws(12, () => makeIslandEdgeMist(cloud));
+assert.equal(mist.material.depthWrite, false);
+assert.equal(mist.material.depthTest, true);
+assert.equal(mist.material.uniforms.uTime, state.windUniforms.uTime);
+assert.equal(mist.position.x, center.cx);
+assert.equal(mist.position.z, center.cz);
+const twilight = BIOMES.find(b => b.id === 'twilight');
+const meadow = buildWithDraws(19228, () => makeIslandEdgeMist(twilight));
+const ground = meadow.getObjectByName('island-edge-grass-ground');
+assert.equal(ground.material.depthWrite, true);
+assert.equal(meadow.getObjectByName('island-edge-grass-lines').geometry.attributes.position.count, 6400);
+for (const { geometry } of [mist, ground]) {
+  const { position, aEdgeRadial } = geometry.attributes;
+  assert.equal(position.count, 320);
+  assert.equal(geometry.index.count / 3, 320);
+  assert.deepEqual(Array.from(geometry.index.array.slice(-6)), [318, 0, 319, 0, 1, 319]);
+  for (let i = 0; i < position.count; i++) {
+    const radius = Math.hypot(position.getX(i), position.getY(i));
+    assert.ok(Math.abs(radius - center.visualRadius - aEdgeRadial.getX(i)) < 1e-5);
+  }
+}
 console.log('sky-batching.test.mjs passed');

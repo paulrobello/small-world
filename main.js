@@ -24,7 +24,7 @@ import { stepShadowDisks } from "./src/shadows.js";
 import { stepClouds } from "./src/sky.js";
 import { rendererPixelRatioCap } from "./src/lowfx.js";
 import { sharedFurUniforms } from "./src/fur.js";
-import { initPostFX } from "./src/postfx.js";
+import { initPostFX, updateOrbitFog } from "./src/postfx.js";
 import { updateWaterReflection } from "./src/reflection.js";
 import {
   getPortalCameraSide,
@@ -336,13 +336,9 @@ function animate() {
       }
       stepGrass(camera, isAnyFP() ? camera.position : controls.target);
       updateDayNight(t);
-      // Snapshot the freshly-computed absolute fog density so the cloudlike
-      // strolling thinning below can apply a fixed factor against it instead
-      // of compounding onto the live value frame after frame. Without this,
-      // pausing (e.g. photo mode, which also freezes updateDayNight) left
-      // the multiplication in cameraFollowAndWake running every frame against
-      // an already-thinned value, decaying fog to near-zero within ~1s.
-      if (scene.fog) state._fogBaseDensity = scene.fog.density;
+      // A paused camera can still zoom or switch modes. Always scale from
+      // the last day/night baseline to avoid compounding the adjustment.
+      if (scene.fog) scene.fog._baseDensity = scene.fog.density;
     }
   });
 
@@ -463,14 +459,6 @@ function animate() {
           setFollowTarget(null);
         }
       }
-      if (state.currentBiome?.cloudlike && scene.fog) {
-        // Cloud fog is tuned for orbit mode; from eye level it can flatten the
-        // whole frame. Pull it back only while strolling so nearby puffs and
-        // hills keep readable depth. Applied against the stored baseline
-        // (not the live value) so it doesn't compound frame over frame while
-        // paused/photo mode holds updateDayNight's absolute reset from running.
-        scene.fog.density = (state._fogBaseDensity ?? scene.fog.density) * 0.55;
-      }
       // Walk-up wake: any sleeping creature within ~2.5 mesh-local units of
       // the player pops awake. Camera lives in world space; creatures live
       // inside state.world (scaled by worldScale), so convert camera XZ to
@@ -531,16 +519,19 @@ function animate() {
   // depth focus.
   measurePerfPhase("render", () => {
     updateUnderwaterTint();
+    const firstPerson = isAnyFP();
+    const focusZ = firstPerson ? 8 : camera.position.distanceTo(controls.target);
+    if (scene.fog && !state.isGeneratingWorld) {
+      const eyeLevel = firstPerson && state.currentBiome?.cloudlike ? 0.55 : 1;
+      updateOrbitFog(scene.fog, focusZ / DEFAULT_ORBIT_MAX_DISTANCE, postfx.depthFXPass, eyeLevel);
+    }
     postfx.setTiltShift(shouldApplyTiltShift());
     if (postfx.isActive && postfx.isActive()) {
-      let focusZ;
-      if (isAnyFP()) {
-        focusZ = 8;
+      if (firstPerson) {
         camera.getWorldDirection(_focusDir);
         _focusProj.copy(camera.position).addScaledVector(_focusDir, focusZ).project(camera);
       } else {
         _focusProj.copy(controls.target).project(camera);
-        focusZ = camera.position.distanceTo(controls.target);
       }
       // _focusProj.y is in NDC [-1, 1]; convert to UV [0, 1]. Three's UV origin
       // is at bottom-left, so (.y * 0.5 + 0.5) gives the right vertical axis.

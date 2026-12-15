@@ -6,7 +6,7 @@ import { mulberry32 } from '../src/seed.js';
 globalThis.__APP_VERSION__ = 'test';
 const { state } = await import('../src/state.js');
 const { FLORA_BUILDERS, withIsolatedFloraPool } = await import('../src/flora.js');
-const { cloneGiantFloraMaterial } = await import('../src/flora/_shared.js');
+const { cloneGiantFloraMaterial, skipFloraUUIDs } = await import('../src/flora/_shared.js');
 
 // The original unbatched builders consumed these counts with detail maps off.
 // Three.js allocates UUIDs from the same seeded stream as world placement.
@@ -15,6 +15,28 @@ const pbr = settings.pbrDetails;
 const originalRandom = Math.random;
 try {
   settings.pbrDetails = false;
+  const golden = BIOMES.find(b => b.id === 'golden');
+  for (const [variant, cold, warm, preview] of [
+    ['dandylion', 728, 680, 204],
+    ['mushroom', 43, 23, 64],
+  ]) {
+    const rng = mulberry32(0x2676);
+    withIsolatedFloraPool(() => {
+      for (const expected of [cold, warm]) {
+        let count = 0;
+        Math.random = () => { count++; return rng(); };
+        const group = FLORA_BUILDERS[variant](golden);
+        assert.equal(count, expected, variant + ' must preserve the world seed stream');
+        count = 0;
+        group.clone(true).traverse(child => {
+          child.geometry?.clone();
+          child.material?.clone();
+        });
+        skipFloraUUIDs(5 * (group.userData.mergedPreviewParts ?? 0));
+        assert.equal(count, preview, variant + ' must preserve portal preview clone rolls');
+      }
+    });
+  }
   for (const [variant, id, draws, meshes] of [
     ['balloontree', 'cloud', 3952, 15],
     ['balloontree', 'desert', 865, 2],

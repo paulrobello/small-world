@@ -194,7 +194,7 @@ The density slider operates on `mesh.count` of the existing `InstancedMesh` — 
 
 ### Day/night cycle
 
-`updateDayNight(t)` lerps the scene's sky/fog/sun/hemi colors between the current biome's palette (snapshotted into `dayNight` at world build) and a generic `NIGHT_*` palette, and arcs the sun across the sky. Driven by either `userSettings.autoCycle` (a 120s cycle) or `userSettings.manualDayFactor` (settings-panel slider). Fog density is also scaled by `userSettings.fogMultiplier`.
+`updateDayNight(t)` lerps the scene's sky/fog/sun/hemi colors between the current biome's palette (snapshotted into `dayNight` at world build) and a generic `NIGHT_*` palette, and arcs the sun across the sky. Driven by either `userSettings.autoCycle` (a 120s cycle) or `userSettings.manualDayFactor` (settings-panel slider). Fog density follows `userSettings.fogMultiplier`. Beyond the normal orbit range, `updateOrbitFog` scales the scene density and depth fog distances together to keep the island visible as the camera pulls back.
 
 ### Biome-flag pattern
 

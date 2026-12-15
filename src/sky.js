@@ -636,40 +636,29 @@ function edgeRadiusAtAngle(center, angle) {
   return radius;
 }
 
-function makeEdgeAuraGeometry(center, inwardOverlap, outerSoft, radialSegments, angleSegments) {
-  const radialSpan = inwardOverlap + outerSoft;
+function makeEdgeAuraGeometry(center, inwardOverlap, outerSoft, angleSegments) {
+  // The band is planar and radial distance interpolates linearly between
+  // the two edges. Only the angular resolution affects its silhouette.
   const positions = [];
   const edgeRadials = [];
   const indices = [];
-
-  for (let i = 0; i <= angleSegments; i++) {
+  for (let i = 0; i < angleSegments; i++) {
     const angle = (i / angleSegments) * Math.PI * 2;
     const edgeR = edgeRadiusAtAngle(center, angle);
     const ca = Math.cos(angle), sa = Math.sin(angle);
-    for (let j = 0; j <= radialSegments; j++) {
-      const radial = -inwardOverlap + (j / radialSegments) * radialSpan;
-      const r = Math.max(0.1, edgeR + radial);
-      positions.push(ca * r, sa * r, 0);
-      edgeRadials.push(radial);
-    }
-  }
-
-  const stride = radialSegments + 1;
-  for (let i = 0; i < angleSegments; i++) {
-    for (let j = 0; j < radialSegments; j++) {
-      const a = i * stride + j;
-      const b = (i + 1) * stride + j;
-      const c = b + 1;
-      const d = a + 1;
-      indices.push(a, b, d, b, c, d);
-    }
+    const inner = Math.max(0.1, edgeR - inwardOverlap);
+    const outer = edgeR + outerSoft;
+    positions.push(ca * inner, sa * inner, 0, ca * outer, sa * outer, 0);
+    edgeRadials.push(-inwardOverlap, outerSoft);
+    const a = i * 2;
+    const b = ((i + 1) % angleSegments) * 2;
+    indices.push(a, b, a + 1, b, b + 1, a + 1);
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute("aEdgeRadial", new THREE.Float32BufferAttribute(edgeRadials, 1));
   geo.setIndex(indices);
-  geo.computeVertexNormals();
   return geo;
 }
 
@@ -815,7 +804,6 @@ export function makeIslandEdgeMist(biome) {
     center,
     inwardOverlap,
     outerSoft,
-    LOWFX ? 4 : 7,
     LOWFX ? 96 : 160
   );
 
@@ -843,6 +831,7 @@ export function makeIslandEdgeMist(biome) {
   }
 
   const mat = new THREE.ShaderMaterial({
+    defines: isGrassAura ? { GRASS_AURA: 1 } : {},
     transparent: !isGrassAura,
     depthWrite: isGrassAura,
     depthTest: true,
@@ -850,17 +839,14 @@ export function makeIslandEdgeMist(biome) {
     side: THREE.DoubleSide,
     uniforms: {
       uTime: state.windUniforms.uTime,
-      uRadius: { value: radius },
       uInnerSoft: { value: innerSoft },
       uOuterSoft: { value: outerSoft },
       uOutwardFadeStart: { value: aura.outwardFadeStart ?? 0.62 },
-      uPattern: { value: pattern === "grass" ? 1 : 0 },
       uColA: { value: colA },
       uColB: { value: colB },
       uColC: { value: colC },
       uAlpha: { value: aura.alpha ?? 1.0 },
       uNoiseScale: { value: aura.noiseScale ?? 0.058 },
-      uStreakScale: { value: aura.streakScale ?? 12.0 },
       uWindStrength: { value: aura.windStrength ?? 0.65 },
     },
     vertexShader: `
@@ -876,68 +862,55 @@ export function makeIslandEdgeMist(biome) {
     fragmentShader: `
       precision highp float;
       uniform float uTime;
-      uniform float uRadius;
       uniform float uInnerSoft;
       uniform float uOuterSoft;
       uniform float uOutwardFadeStart;
-      uniform float uPattern;
       uniform vec3 uColA;
       uniform vec3 uColB;
       uniform vec3 uColC;
       uniform float uAlpha;
       uniform float uNoiseScale;
-      uniform float uStreakScale;
       uniform float uWindStrength;
       varying vec2 vLocalXZ;
       varying float vRadial;
 
       ${GLSL_HASH2}
       ${GLSL_VALUE_NOISE}
-      float fbm(vec2 p) {
-        float a = vnoise(p);
-        float b = vnoise(p * 2.17 + vec2(4.2, -1.7));
-        float c = vnoise(p * 4.03 + vec2(-2.6, 3.1));
-        return a * 0.55 + b * 0.30 + c * 0.15;
-      }
-
       void main() {
-        float radial = vRadial;
-        float inward = smoothstep(-uInnerSoft, 0.25, radial);
-        float outward = 1.0 - smoothstep(uOuterSoft * uOutwardFadeStart, uOuterSoft, radial);
-        float edge = inward * outward;
-        float seam = 1.0 - smoothstep(0.0, uInnerSoft * 0.55, abs(radial));
         vec2 base = vLocalXZ * uNoiseScale;
         vec2 driftA = vec2(uTime * 0.032, -uTime * 0.021) * uWindStrength;
-        vec2 driftB = vec2(-uTime * 0.018, uTime * 0.027) * uWindStrength;
-        vec2 domainWarp = vec2(
-          fbm(base * 1.7 + driftA + vec2(2.4, -1.1)),
-          fbm(base * 1.5 + driftB + vec2(-3.2, 2.7))
-        ) - 0.5;
-        vec2 p = base + domainWarp * 1.85;
-        float waveA = fbm(p + driftA);
-        float waveB = fbm(p * 1.85 - driftB + vec2(3.1, -2.4));
-        float waveC = fbm(p * 3.2 + domainWarp * 0.75 + vec2(-1.7, 4.0));
-        float n = waveA * 0.50 + waveB * 0.33 + waveC * 0.17;
-
-        if (uPattern > 0.5) {
-          float angle = atan(vLocalXZ.y, vLocalXZ.x);
-          float innerFade = smoothstep(-uInnerSoft, -0.05, radial);
-          float outerFade = 1.0 - smoothstep(uOuterSoft * 0.86, uOuterSoft, radial);
-          float grassBand = innerFade * outerFade;
-          float fieldDensity = smoothstep(0.12, 0.82, fbm(vec2(angle * 9.0, radial * 0.45) + driftA));
-          vec3 fieldCol = mix(uColA, uColB, fieldDensity * 0.55);
-          fieldCol *= mix(0.50, 0.66, fieldDensity);
-          fieldCol *= mix(0.78, 0.90, grassBand);
-          gl_FragColor = vec4(fieldCol, 1.0);
-          return;
-        }
-
-        float tufts = smoothstep(0.20, 0.82, n);
-        float wisps = smoothstep(0.10, 0.70, waveA * 0.6 + waveB * 0.4);
-        float a = (edge * mix(0.58, 0.95, tufts) + seam * 0.38) * mix(0.82, 1.0, wisps) * uAlpha;
-        if (a < 0.006) discard;
-        vec3 col = mix(uColA, uColB, tufts * 0.34 + seam * 0.10);
-        gl_FragColor = vec4(col, a);
+        #ifdef GRASS_AURA
+          // Cartesian patches keep the meadow continuous across the angle seam.
+          float patchTone = vnoise(base * 1.6 + driftA);
+          float flecks = vnoise(base * 5.4 + patchTone);
+          float density = smoothstep(0.16, 0.84, patchTone * 0.65 + flecks * 0.35);
+          float band = smoothstep(-uInnerSoft, -0.05, vRadial)
+                     * (1.0 - smoothstep(uOuterSoft * 0.86, uOuterSoft, vRadial));
+          vec3 field = mix(uColA, uColB, density * 0.70);
+          field = mix(field, uColC, smoothstep(0.68, 0.95, flecks) * density * 0.25);
+          gl_FragColor = vec4(field * mix(0.40, 0.60, band), 1.0);
+        #else
+          vec2 driftB = vec2(-uTime * 0.018, uTime * 0.027) * uWindStrength;
+          vec2 warp = vec2(
+            vnoise(base * 1.3 + driftA + vec2(2.4, -1.1)),
+            vnoise(base * 1.1 + driftB + vec2(-3.2, 2.7))
+          ) - 0.5;
+          vec2 p = base + warp * 0.86;
+          float banks = vnoise(p + driftA);
+          float rolls = vnoise(p * 2.35 + driftB + vec2(3.1, -2.4));
+          float wisps = vnoise(p * 5.1 + warp + vec2(-1.7, 4.0));
+          float tufts = smoothstep(0.24, 0.76, banks * 0.50 + rolls * 0.34 + wisps * 0.16);
+          float inward = smoothstep(-uInnerSoft, 0.25, vRadial);
+          float reach = uOuterSoft * mix(0.66, 1.0, tufts);
+          float outward = 1.0 - smoothstep(reach * uOutwardFadeStart, reach, vRadial);
+          float seam = 1.0 - smoothstep(0.0, uInnerSoft * 0.55, abs(vRadial));
+          float a = (inward * outward * mix(0.42, 0.96, tufts) + seam * 0.38) * uAlpha;
+          if (a < 0.006) discard;
+          vec3 col = mix(uColA, uColB, tufts * 0.46 + seam * 0.10);
+          float crest = tufts * smoothstep(0.48, 0.90, rolls * 0.7 + wisps * 0.3);
+          col = mix(col, uColC, crest * 0.32);
+          gl_FragColor = vec4(col, a);
+        #endif
       }
     `,
   });
