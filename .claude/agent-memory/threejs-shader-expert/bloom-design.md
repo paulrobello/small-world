@@ -1,9 +1,13 @@
 ---
 name: bloom-design
-description: small-world bloom pipeline — layer-gated, HalfFloat full-res, depth-shared with prepass, multipass 5-tap linear-sampling Gaussian
+description: Selective bloom and mip-chain filtering
 metadata:
   type: project
 ---
+
+Selective bloom uses a shared-depth full-resolution capture, up to five half-float mips and four bilinear reads per tent upsample. The radius slider adjusts scatter. The combined depth pass softens bright glow before the output pass applies exposure, ACES and sRGB encoding. See `src/postfx.js` and `CLAUDE.md`.
+
+## Historical notes (superseded)
 
 # Bloom design (src/postfx.js)
 

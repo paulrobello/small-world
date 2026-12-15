@@ -1,9 +1,13 @@
 ---
 name: lowfx-opt-in
-description: src/lowfx.js only honors ?lowfx=1 URL param, but CLAUDE.md claims auto-detect on touch/small-screen/low-DPR devices
+description: LOWFX detection and overrides
 metadata:
   type: project
 ---
+
+Resolved. `src/lowfx.js` automatically selects LOWFX when DPR is below 1.5 and the shorter viewport dimension is positive and below 768 pixels. The lowfx query parameter overrides detection.
+
+## Historical notes (superseded)
 
 `src/lowfx.js:6`:
 ```js

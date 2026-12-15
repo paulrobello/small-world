@@ -1,9 +1,13 @@
 ---
 name: applywindsway-bug
-description: applyWindSway in src/util.js has a no-op chain check and applies wind in mesh-local axes for InstancedMesh (incoherent wildflower bending)
+description: Resolved instanced wind and hook chaining
 metadata:
   type: project
 ---
+
+Resolved. `applyWindSway` in `src/util.js` calls the prior shader hook when present and projects world-space wind onto each instance’s local axes.
+
+## Historical notes (superseded)
 
 Two related issues in `src/util.js:26-58`:
 

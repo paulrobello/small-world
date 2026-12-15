@@ -1,9 +1,13 @@
 ---
 name: darkbiome-bloom-gate
-description: src/world.js disables bloom on darkBiome (obsidian, ashen) citing UnrealBloomPass precision — but UnrealBloomPass isn't used anymore, gate may be stale
+description: Resolved dark-biome bloom gate
 metadata:
   type: project
 ---
+
+Resolved. `src/world/atmosphere.js` enables bloom when the user enables it and `biome.bloom !== false`. Ashen and obsidian both allow it. See [[bloom-design]].
+
+## Historical notes (superseded)
 
 `src/world.js:223` does `state.postfx.setBloom(state.userSettings.bloom && !biome.darkBiome)`. The comment block at `src/postfx.js:218-222` justifies this by claiming "Very dark biomes interact poorly with UnrealBloomPass: additive blend on HalfFloat target loses precision against their near-zero linear values and crushes to pure black."
 

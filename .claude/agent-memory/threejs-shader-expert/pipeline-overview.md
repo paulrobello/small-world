@@ -1,9 +1,13 @@
 ---
 name: pipeline-overview
-description: Per-frame render order and depth/feedback-loop structure of the small-world post-FX pipeline
+description: Current render order and archived composer design
 metadata:
   type: project
 ---
+
+The live renderer updates water reflections and portal previews, then draws the scene to a separate color and depth target when effects are active. The combined depth and bloom pass and optional tilt-shift feed the ACES and sRGB output pass. See `main.js`, `src/postfx.js` and [[bloom-design]].
+
+## Historical notes (superseded)
 
 # small-world FX pipeline (as of 2026-05-13)
 
