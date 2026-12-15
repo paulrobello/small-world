@@ -5,10 +5,13 @@ import { WILDFLOWER_PALETTES } from "./biomes.js";
 import { makeCreature, makeCaterpillar, stepCreature, makeRingTrail } from "./fauna.js";
 import { FLORA_BUILDERS, resetFloraPool } from "./flora.js";
 import { mulberry32 } from "./seed.js";
-import { jitterGeo, applyWindSway } from "./util.js";
+import { applyWindSway } from "./util.js";
 import { BLOOM_LAYER } from "./postfx.js";
 import { makeGrassMaterial, makeGrassBladeGeometry, tintGrassField } from "./grass.js";
 import {
+  makePebbleParts,
+  makeShellParts,
+  makeStarfishParts,
   _wfStemGeo,
   _wfStemMat,
   _wfPetalGeo,
@@ -81,6 +84,18 @@ const CREATURE_VARIANTS = [
   { name: "caterpillar", kind: "caterpillar", build: (biome, opts = {}) => makeCaterpillar(biome, opts) },
   { name: "snail",       kind: "caterpillar", build: (biome, opts = {}) => makeCaterpillar(biome, { ...opts, kind: "snail" }) },
 ];
+
+/**
+ * @param {{geometry: THREE.BufferGeometry, material: THREE.Material}} parts
+ * @param {number} scale
+ * @returns {THREE.Group}
+ */
+function groundCoverSpecimen({ geometry, material }, scale) {
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.scale.setScalar(scale);
+  mesh.castShadow = mesh.receiveShadow = true;
+  return new THREE.Group().add(mesh);
+}
 
 // Single-instance stand-ins for things that exist only as InstancedMesh fields
 // or world-spanning planes in normal worlds. Sized up so they read at the
@@ -296,70 +311,6 @@ const INSPECT_SCENERY_BUILDERS = {
     return g;
   },
 
-  pebble(biome) {
-    const g = new THREE.Group();
-    const pebbleGeo = jitterGeo(new THREE.IcosahedronGeometry(0.08, 0), 0.025);
-    pebbleGeo.scale(1.3, 0.45, 1.3);
-    const col = new THREE.Color(biome.cliff).offsetHSL(0, -0.05, 0.12);
-    const mat = new THREE.MeshStandardMaterial({
-      color: col,
-      flatShading: true,
-      roughness: 1,
-    });
-    // Single pebble, ~3× field-instance scale so it reads on the disc.
-    const m = new THREE.Mesh(pebbleGeo, mat);
-    m.scale.setScalar(3);
-    m.position.y = 0.02 * 3;
-    m.castShadow = true;
-    m.receiveShadow = true;
-    g.add(m);
-    return g;
-  },
-
-  shell(biome) {
-    const g = new THREE.Group();
-    const geo = new THREE.SphereGeometry(0.1, 8, 6);
-    geo.scale(1.35, 0.3, 0.75);
-    const mat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(biome.ground[0]).lerp(new THREE.Color("#fff8e8"), 0.55),
-      flatShading: true,
-      roughness: 0.9,
-    });
-    const m = new THREE.Mesh(geo, mat);
-    m.scale.setScalar(2.4);
-    m.position.y = 0.04;
-    m.castShadow = true;
-    g.add(m);
-    return g;
-  },
-
-  starfish(biome) {
-    const g = new THREE.Group();
-    const shape = new THREE.Shape();
-    for (let i = 0; i <= 10; i++) {
-      const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
-      const r = i % 2 === 0 ? 0.18 : 0.065;
-      const x = Math.cos(a) * r;
-      const y = Math.sin(a) * r;
-      if (i === 0) shape.moveTo(x, y);
-      else shape.lineTo(x, y);
-    }
-    const geo = new THREE.ShapeGeometry(shape);
-    geo.rotateX(-Math.PI / 2);
-    const mat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(biome.accent).lerp(new THREE.Color("#ffd89a"), 0.35),
-      side: THREE.DoubleSide,
-      flatShading: true,
-      roughness: 0.82,
-    });
-    const m = new THREE.Mesh(geo, mat);
-    m.scale.setScalar(2.2);
-    m.position.y = 0.02;
-    m.castShadow = true;
-    g.add(m);
-    return g;
-  },
-
   water(biome) {
     const g = new THREE.Group();
     const geo = new THREE.PlaneGeometry(1.8, 1.8);
@@ -403,9 +354,9 @@ const VARIANTS_BY_CATEGORY = {
     { name: "wildflower", kind: "flora", build: (biome) => INSPECT_SCENERY_BUILDERS.wildflower(biome) },
     { name: "grassblade", kind: "flora", build: (biome) => INSPECT_SCENERY_BUILDERS.grassblade(biome) },
     { name: "grassfield", kind: "flora", build: (biome) => INSPECT_SCENERY_BUILDERS.grassfield(biome) },
-    { name: "pebble",     kind: "flora", build: (biome) => INSPECT_SCENERY_BUILDERS.pebble(biome) },
-    { name: "shell",      kind: "flora", build: (biome) => INSPECT_SCENERY_BUILDERS.shell(biome) },
-    { name: "starfish",   kind: "flora", build: (biome) => INSPECT_SCENERY_BUILDERS.starfish(biome) },
+    { name: "pebble",     kind: "flora", build: (biome) => groundCoverSpecimen(makePebbleParts(biome), 3) },
+    { name: "shell",      kind: "flora", build: (biome) => groundCoverSpecimen(makeShellParts(biome), 3.2) },
+    { name: "starfish",   kind: "flora", build: (biome) => groundCoverSpecimen(makeStarfishParts(biome), 3) },
     { name: "water",      kind: "flora", build: (biome) => INSPECT_SCENERY_BUILDERS.water(biome) },
   ]),
 };

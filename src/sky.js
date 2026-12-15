@@ -178,45 +178,30 @@ export function makeMountainBackdrop(biome) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Cloud layer — soft circular sprites floating beyond the mountain silhouettes.
-// Per-biome density (cloudCount) and tint live on the biome config; biomes with
-// cloudCount 0 / undefined get no clouds (desert, ashen). Sprites are placed in
-// loose clusters across the upper hemisphere so the sky reads as puffy clumps
-// instead of evenly-spaced dots. Clouds drift slowly via stepClouds.
+// Clouds share one camera-facing quad and a painted, scalloped puff texture.
 // ─────────────────────────────────────────────────────────────────────────────
 let _cloudTex = null;
 function getCloudTexture() {
   if (_cloudTex) return _cloudTex;
-  // Generate a soft puff texture procedurally so we don't ship a PNG.
-  // Note: this texture is shared across regens to avoid re-painting the
-  // canvas every time, but disposeGroup (state.js) walks every material on
-  // the torn-down world — including the cloud sprites' materials — and
-  // disposes any texture it finds on them, which would silently invalidate
-  // this cached instance without clearing the module-scope reference below.
-  // Rather than special-casing sky textures in the generic disposer, listen
-  // for the texture's own 'dispose' event and null out our cache when it
-  // fires, so the next regen intentionally repaints a fresh texture instead
-  // of handing out a disposed one.
+  // World disposal invalidates the shared texture, including after a preview.
   const size = 128;
   const c = document.createElement("canvas");
   c.width = c.height = size;
   const ctx = c.getContext("2d");
-  // Layered radial gradients to fake clumpy cloud silhouette
   const blobs = [
-    { x: 0.5, y: 0.55, r: 0.42, a: 0.95 },
-    { x: 0.32, y: 0.6, r: 0.28, a: 0.85 },
-    { x: 0.68, y: 0.62, r: 0.30, a: 0.85 },
-    { x: 0.4, y: 0.45, r: 0.22, a: 0.7 },
-    { x: 0.62, y: 0.46, r: 0.20, a: 0.7 },
+    [0.50, 0.59, 0.39], [0.26, 0.64, 0.24], [0.74, 0.64, 0.24],
+    [0.33, 0.46, 0.24], [0.63, 0.44, 0.26], [0.47, 0.33, 0.29],
+    [0.14, 0.67, 0.13], [0.85, 0.68, 0.14],
   ];
-  for (const b of blobs) {
+  for (const [x, y, radius] of blobs) {
     const g = ctx.createRadialGradient(
-      b.x * size, b.y * size, 0,
-      b.x * size, b.y * size, b.r * size
+      x * size, (y - radius * 0.24) * size, 0,
+      x * size, y * size, radius * size
     );
-    g.addColorStop(0, `rgba(255,255,255,${b.a})`);
-    g.addColorStop(0.6, `rgba(255,255,255,${b.a * 0.4})`);
-    g.addColorStop(1, "rgba(255,255,255,0)");
+    g.addColorStop(0, "rgba(255,255,255,0.94)");
+    g.addColorStop(0.58, "rgba(250,248,255,0.82)");
+    g.addColorStop(0.82, "rgba(230,234,255,0.32)");
+    g.addColorStop(1, "rgba(223,230,255,0)");
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, size, size);
   }
@@ -230,41 +215,68 @@ function getCloudTexture() {
 }
 
 /**
- * Build the drifting cloud-sprite layer for one biome — soft circular puff
- * sprites grouped into loose clusters across the upper hemisphere so the sky
- * reads as cottony clumps rather than evenly-spaced dots. Density comes from
- * `CLOUD_COUNT[biome.id]` (halved under LOWFX); returns `null` for biomes
- * with a count of 0. Step per frame with {@link stepClouds}.
- * @param {object} biome - biome config (`id`, optional `cloudTint`/`cloudOpacity`).
- * @returns {THREE.Group|null}
+ * Build one instanced billboard batch for the biome's drifting cloud clusters.
+ * @param {object} biome - biome config (id, optional cloudTint/cloudOpacity).
+ * @returns {THREE.Mesh|null}
  */
 export function makeCloudLayer(biome) {
   const base = CLOUD_COUNT[biome.id] ?? 12;
   const count = LOWFX ? Math.max(2, Math.floor(base * 0.5)) : base;
   if (count <= 0) return null;
 
-  const group = new THREE.Group();
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.instanceCount = count;
+  const orbit = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);
+  const puff = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);
+  geo.setAttribute("aOrbit", orbit);
+  geo.setAttribute("aPuff", puff);
   const tint = new THREE.Color(biome.cloudTint ?? biome.sky)
     .lerp(new THREE.Color(0xffffff), 0.35);
   const tex = getCloudTexture();
-  const mat = new THREE.SpriteMaterial({
-    map: tex,
-    color: tint,
+  const mat = new THREE.ShaderMaterial({
     transparent: true,
-    // Default opacity stays low so distant clouds don't dominate the sky —
-    // they're meant to accent the dome gradient, not replace it. Per-biome
-    // override via cloudOpacity for skies that want a visibly cloudy look.
-    opacity: biome.cloudOpacity ?? 0.32,
     depthWrite: false,
-    fog: false,
+    uniforms: {
+      uCloud: { value: tex },
+      uTint: { value: tint.clone() },
+      uTime: { value: 0 },
+    },
+    vertexShader: `
+      uniform float uTime;
+      attribute vec4 aOrbit;
+      attribute vec4 aPuff;
+      varying vec2 vUv;
+      varying float vOpacity;
+      void main() {
+        float angle = aOrbit.x + uTime * aOrbit.w;
+        vec3 center = vec3(cos(angle) * aOrbit.y, aOrbit.z, sin(angle) * aOrbit.y);
+        vec4 view = modelViewMatrix * vec4(center, 1.0);
+        float c = cos(aPuff.w), s = sin(aPuff.w);
+        view.xy += mat2(c, s, -s, c) * (position.xy * aPuff.xy) * length(modelMatrix[0].xyz);
+        vec4 clip = projectionMatrix * view;
+        gl_Position = clip.xyww;
+        vUv = uv;
+        vOpacity = aPuff.z;
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uCloud;
+      uniform vec3 uTint;
+      varying vec2 vUv;
+      varying float vOpacity;
+      void main() {
+        vec4 puff = texture2D(uCloud, vUv);
+        vec3 light = mix(vec3(0.66, 0.73, 0.90), vec3(1.24, 1.18, 1.10),
+                         smoothstep(0.18, 0.76, vUv.y));
+        gl_FragColor = vec4(puff.rgb * uTint * light, puff.a * vOpacity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
   });
-
-  // Distribute cluster centers across the upper hemisphere — sphere radius
-  // 180-240, polar angle theta from 25° (overhead) to 82° (near horizon).
-  // The hemisphere cap keeps clouds visible from every orbit angle; clustering
-  // several sprites around each center makes them read as cottony puffs rather
-  // than a regular dotted field.
-  const sprites = [];
+  mat.map = tex; // disposeGroup tracks material maps, not shader samplers.
+  let mesh;
+  let index = 0;
   const thetaMin = 0.44; // ~25° from zenith
   const thetaMax = 1.43; // ~82° from zenith
   const clusterCount = Math.max(1, Math.ceil(count / 4));
@@ -302,45 +314,41 @@ export function makeCloudLayer(biome) {
       const sphereR = clusterSphereR + (Math.random() - 0.5) * 10;
       const xzR = sphereR * Math.sin(theta);
       const y = sphereR * Math.cos(theta);
-      const s = new THREE.Sprite(mat.clone());
-      s.position.set(Math.cos(phi) * xzR, y, Math.sin(phi) * xzR);
-      // Broad puffs overlap inside each cluster so separate sprites merge into
-      // one cottony mass instead of reading as individual dots. In-cluster
-      // variation keeps the silhouette soft and hand-placed.
+      // The first sprite initializes Three's shared quad lazily. Its UUID and
+      // the batch mesh replace the original first sprite and material clone.
+      if (index === 0) {
+        const quad = new THREE.Sprite(mat).geometry;
+        geo.setIndex(quad.index);
+        geo.setAttribute("position", quad.attributes.position);
+        geo.setAttribute("uv", quad.attributes.uv);
+        mesh = new THREE.Mesh(geo, mat);
+      } else {
+        // Each remaining sprite/material pair used two four-draw UUIDs.
+        for (let j = 0; j < 8; j++) Math.random();
+      }
       const scale = 14 + Math.random() * 10;
-      s.scale.set(
+      orbit.setXYZW(index, phi, xzR, y, driftSpeed);
+      puff.setXYZW(index,
         scale * (2.0 + Math.random() * 0.65),
         scale * (0.72 + Math.random() * 0.26),
-        1
+        (biome.cloudOpacity ?? 0.32) * (0.72 + Math.random() * 0.3),
+        (Math.random() - 0.5) * 0.45
       );
-      s.material.opacity *= 0.72 + Math.random() * 0.3;
-      s.material.rotation = (Math.random() - 0.5) * 0.45;
-      s.userData.driftSpeed = driftSpeed;
-      s.userData.angle = phi;
-      s.userData.radius = xzR;
-      s.userData.height = y;
-      s.renderOrder = -30;
-      group.add(s);
-      sprites.push(s);
+      index++;
     }
   }
-  group.userData.sprites = sprites;
-  group.userData.baseTint = tint.clone();
-  return group;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -60;
+  mesh.userData.baseTint = tint;
+  return mesh;
 }
 
 /**
- * Advance each cloud sprite's drift angle and reposition it on its orbit.
- * @param {THREE.Group|null} group - value returned by {@link makeCloudLayer}; no-op if null.
+ * @param {THREE.Mesh|null} clouds - value returned by {@link makeCloudLayer}.
  * @param {number} dt - frame delta time, in seconds.
  */
-export function stepClouds(group, dt) {
-  if (!group) return;
-  for (const s of group.userData.sprites) {
-    s.userData.angle += s.userData.driftSpeed * dt;
-    s.position.x = Math.cos(s.userData.angle) * s.userData.radius;
-    s.position.z = Math.sin(s.userData.angle) * s.userData.radius;
-  }
+export function stepClouds(clouds, dt) {
+  if (clouds) clouds.material.uniforms.uTime.value += dt;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -386,27 +394,30 @@ export function makeStarfield() {
       uTime: { value: 0 },
     },
     vertexShader: `
+      uniform float uTime;
       attribute float aBright;
-      varying float vBright;
+      varying vec3 vLight;
       void main() {
-        vBright = aBright;
+        float phase = position.x * 0.21 + position.z * 0.13;
+        float twinkle = 0.80 + 0.20 * sin(uTime * (1.2 + aBright) + phase);
+        vec3 tint = mix(vec3(0.66, 0.80, 1.0), vec3(1.0, 0.86, 0.66), fract(phase));
+        vLight = tint * aBright * twinkle;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         gl_Position.z = gl_Position.w;
-        gl_PointSize = 1.0 + aBright * 1.6;
+        gl_PointSize = 1.3 + aBright * 1.4 + 2.5 * smoothstep(0.90, 1.0, aBright);
       }
     `,
     fragmentShader: `
       uniform float uAlpha;
-      uniform float uTime;
-      varying float vBright;
+      varying vec3 vLight;
       void main() {
-        // soft circular point
         vec2 c = gl_PointCoord - 0.5;
-        float d = length(c);
-        float a = 1.0 - smoothstep(0.0, 0.5, d);
-        // subtle twinkle — phase from brightness so neighbors don't sync
-        float twinkle = 0.7 + 0.3 * sin(uTime * 2.3 + vBright * 18.0);
-        gl_FragColor = vec4(vec3(1.0, 0.96, 0.9) * vBright * twinkle, a * uAlpha);
+        float d2 = dot(c, c);
+        float core = 1.0 - smoothstep(0.0, 0.085, d2);
+        float halo = 1.0 - smoothstep(0.0, 0.25, d2);
+        gl_FragColor = vec4(vLight, (0.74 * core + 0.26 * halo) * uAlpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -418,7 +429,7 @@ export function makeStarfield() {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Aurora — wide curtain mesh for biomes that look good with cold/night skies.
-// Biome opt-in via `aurora: true`; otherwise this returns null. Fades in
+// Biome opt-in via AURORA_BIOMES; otherwise this returns null. Fades in
 // alongside the starfield at night.
 // ─────────────────────────────────────────────────────────────────────────────
 /**
@@ -432,7 +443,6 @@ export function makeStarfield() {
 export function makeAurora(biome) {
   if (!AURORA_BIOMES.has(biome.id)) return null;
 
-  // A few overlapping curtains at different angles around the horizon.
   const group = new THREE.Group();
   const tints = AURORA_TINTS[biome.id] ?? ["#7df0c8", "#a98cff", biome.accent];
   const tintA = new THREE.Color(tints[0]);
@@ -442,7 +452,7 @@ export function makeAurora(biome) {
   for (let i = 0; i < 3; i++) {
     const w = 220;
     const h = 70;
-    const geo = new THREE.PlaneGeometry(w, h, 32, 1);
+    const geo = new THREE.PlaneGeometry(w, h, 12, 1);
     const mat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -487,25 +497,21 @@ export function makeAurora(biome) {
         void main() {
           // Feather all plane edges so the curtain dissolves into the sky.
           float edgeFade = smoothstep(0.0, 0.18, vUv.x) * (1.0 - smoothstep(0.82, 1.0, vUv.x));
-          float vfade = smoothstep(0.02, 0.34, vUv.y) * (1.0 - smoothstep(0.68, 1.0, vUv.y));
-
-          float n = valueNoise(vec2(vUv.x * 7.0 + uTime * 0.05, vUv.y * 4.0 + uSeed));
-          float fine = valueNoise(vec2(vUv.x * 18.0 - uTime * 0.09, vUv.y * 9.0 + uSeed * 2.0));
-
-          // Layered, drifting rays read as shimmer instead of flat columns.
-          float rayA = 0.5 + 0.5 * sin(vUv.x * 22.0 + uTime * 0.65 + uSeed * 3.1 + n * 2.4);
-          float rayB = 0.5 + 0.5 * sin(vUv.x * 37.0 - uTime * 0.42 + uSeed * 1.9 + fine * 1.8);
-          float band = smoothstep(0.18, 0.86, rayA) * 0.72 + smoothstep(0.55, 0.98, rayB) * 0.38;
-          float shimmer = 0.74 + 0.26 * sin(uTime * 2.4 + uSeed + n * 6.2831);
-          float breakup = smoothstep(0.10, 0.78, n * 0.7 + fine * 0.3);
-
-          float colorFlow = fract(vUv.x * 0.85 + 0.12 * sin(uTime * 0.35 + uSeed) + n * 0.18);
-          vec3 col = mix(uA, uB, smoothstep(0.05, 0.95, colorFlow));
-          col = mix(col, uC, smoothstep(0.35, 1.0, rayB) * 0.45);
-          col *= 1.05 + 0.22 * shimmer;
-
-          float a = edgeFade * vfade * band * breakup * shimmer * 0.48 * uAlpha;
+          float x = vUv.x + 0.035 * vUv.y;
+          float fold = valueNoise(vec2(x * 6.0 + uTime * 0.06, uSeed));
+          float ray = valueNoise(vec2(x * 96.0 + fold * 4.0 - uTime * 0.22, uSeed + 1.3));
+          float base = 0.07 + 0.23 * fold + 0.055 * sin(x * 16.0 + uTime * 0.24 + uSeed);
+          float h = vUv.y - base;
+          float rise = smoothstep(-0.045, 0.04, h) * smoothstep(0.0, 0.06, vUv.y);
+          float veil = rise * (1.0 - smoothstep(0.04, 0.42 + 0.22 * ray, h));
+          float hem = rise * (1.0 - smoothstep(0.0, 0.13, h));
+          float shimmer = 0.83 + 0.17 * sin(uTime * 1.3 + uSeed + fold * 6.2831);
+          vec3 col = mix(uA, uB, smoothstep(0.0, 0.46, h + 0.13 * fold));
+          col = mix(col, uC, hem * 0.32);
+          float a = edgeFade * (veil * (0.11 + 0.24 * ray) + hem * 0.14) * shimmer * uAlpha;
           gl_FragColor = vec4(col, a);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     });
@@ -514,9 +520,8 @@ export function makeAurora(biome) {
     // in-frame for the default orbit camera (y≈25 looking at the island).
     m.position.set(0, 40, -150);
     m.rotation.y = Math.random() * 0.3;
-    // rotate around scene origin by rotating the parent group? simpler: keep
-    // each curtain at its own angle by parenting to a per-mesh pivot.
-    m.frustumCulled = false;
+    geo.computeBoundingSphere();
+    geo.boundingSphere.radius += 4; // Maximum vertex shader ripple.
     m.renderOrder = -70;
     const pivot = new THREE.Group();
     pivot.rotation.y = (i / 3) * Math.PI * 2;

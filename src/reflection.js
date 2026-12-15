@@ -15,7 +15,7 @@ import { LOWFX, MIDFX } from "./lowfx.js";
  * constructed on biomes with `water` set. Call {@link updateWaterReflection}
  * each frame to render into it, and {@link disposeWaterReflection} on regen.
  * @param {object} _biome - unused; kept for call-site symmetry with other `makeX(biome)` factories.
- * @returns {{rt: THREE.WebGLRenderTarget, scene: THREE.Scene, camera: THREE.PerspectiveCamera, domeClone: THREE.Mesh|null, starfieldClone: THREE.Points|null, auroraClone: THREE.Group|null, cloudsClone: THREE.Group|null, cloudPairs: Array<[THREE.Sprite, THREE.Sprite]>|null}}
+ * @returns {{rt: THREE.WebGLRenderTarget, scene: THREE.Scene, camera: THREE.PerspectiveCamera, domeClone: THREE.Mesh|null, starfieldClone: THREE.Points|null, auroraClone: THREE.Group|null, cloudsClone: THREE.Mesh|null}}
  *   RT is 256x256 (128x128 under LOWFX/MIDFX).
  */
 export function makeWaterReflection(_biome) {
@@ -37,7 +37,6 @@ export function makeWaterReflection(_biome) {
   let starfieldClone = null;
   let auroraClone = null;
   let cloudsClone = null;
-  let cloudPairs = null;
   if (state.skyDome) {
     domeClone = state.skyDome.clone();
     // The reflection camera mirrors the main camera across y=0 by flipping
@@ -73,6 +72,9 @@ export function makeWaterReflection(_biome) {
     state.aurora.traverse((o) => {
       if (o.isMesh && o.material && o.material.uniforms) {
         const m = o.clone();
+        // Flatten the curtain's pivot along with the mesh into the clone group.
+        o.parent.updateMatrix();
+        m.applyMatrix4(o.parent.matrix);
         m.material = o.material;
         auroraClone.add(m);
       }
@@ -80,27 +82,20 @@ export function makeWaterReflection(_biome) {
     scene.add(auroraClone);
   }
   if (state.clouds) {
-    // Clouds are a Group of Sprites, each with its own SpriteMaterial clone
-    // (so the tint can drift per-sprite). Share each live material with its
-    // reflection-side twin so day/night tinting updates flow through. Track
-    // (live, clone) pairs so we can sync per-sprite positions each frame —
-    // each sprite drifts independently via stepClouds.
-    cloudsClone = new THREE.Group();
-    cloudPairs = [];
-    state.clouds.traverse((o) => {
-      if (o.isSprite) {
-        const s = o.clone();
-        s.material = o.material;
-        cloudsClone.add(s);
-        cloudPairs.push([o, s]);
-      }
-    });
+    // The live shader supplies both drift and tint to the reflection.
+    const { geometry, material, renderOrder } = state.clouds;
+    cloudsClone = new THREE.Mesh(geometry, material);
+    cloudsClone.frustumCulled = false;
+    cloudsClone.renderOrder = renderOrder;
     scene.add(cloudsClone);
+    // The batch replaces the group. Each former Sprite.clone() allocated
+    // UUIDs for the clone and its default material inside the seeded window.
+    for (let i = 0; i < geometry.instanceCount * 8; i++) Math.random();
   }
 
   const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 800);
 
-  return { rt, scene, camera, domeClone, starfieldClone, auroraClone, cloudsClone, cloudPairs };
+  return { rt, scene, camera, domeClone, starfieldClone, auroraClone, cloudsClone };
 }
 
 // Tear down a reflection target safely. The cloned scene reuses live sky
@@ -133,7 +128,6 @@ export function disposeWaterReflection(refl) {
   refl.starfieldClone = null;
   refl.auroraClone = null;
   refl.cloudsClone = null;
-  refl.cloudPairs = null;
   if (refl.rt) refl.rt.dispose();
 }
 
@@ -211,12 +205,6 @@ export function updateWaterReflection(refl, renderer, mainCamera, controls) {
   }
   if (refl.auroraClone && state.aurora) {
     refl.auroraClone.position.copy(state.aurora.position);
-  }
-  // Each cloud sprite drifts independently in stepClouds, so sync each one.
-  if (refl.cloudPairs) {
-    for (const [live, clone] of refl.cloudPairs) {
-      clone.position.copy(live.position);
-    }
   }
 
   renderer.setRenderTarget(refl.rt);

@@ -8,16 +8,9 @@ import { LOWFX, LOWFX_DENSITY } from "./lowfx.js";
 import { replaceOrWarn } from "./util.js";
 import { GLSL_HASH2_G, GLSL_VALUE_NOISE_G } from "./shaders/noise.js";
 
-// Max number of creatures that can perturb the grass at once. Each slot is a
-// vec4 uniform; the vertex shader early-outs on `radius < 0.001`, so unused
-// slots cost a single compare per blade vertex.
-// Sized for the worst-case biome: ~18 walkers + ~5 caterpillars × up to 4
-// segments ≈ 38, rounded up. The vertex shader early-outs on `radius < 0.001`
-// for unused slots so the cost of empty slots is one compare per blade
-// vertex — cheap. Sized too small and creatures past the cap will appear to
-// "toggle" bending on and off as the array reshuffles (e.g. fliers taking
-// off frees a slot for a previously-skipped walker).
+// Two 32-bit words per axis cover all 40 slots, including worm segments.
 const MAX_PUSHERS = 40;
+const PUSHER_GRID_SIZE = 32;
 const PUSH_RADIUS_SCALE = 0.9;
 
 /**
@@ -188,6 +181,8 @@ export function makeGrassMaterial(biome, opts = {}) {
     uFadeEnd:   { value: LOWFX ? 55.0 : 85.0 },
     uPusherCount: { value: 0 },
     uPushers: { value: pushers },
+    uPusherMasks: { value: new Uint32Array(PUSHER_GRID_SIZE * 4) },
+    uPusherGridScale: { value: 1 },
     uHeightMul: { value: 1.0 },
   };
 
@@ -204,6 +199,8 @@ export function makeGrassMaterial(biome, opts = {}) {
     shader.uniforms.uFadeEnd = uniforms.uFadeEnd;
     shader.uniforms.uPusherCount = uniforms.uPusherCount;
     shader.uniforms.uPushers = uniforms.uPushers;
+    shader.uniforms.uPusherMasks = uniforms.uPusherMasks;
+    shader.uniforms.uPusherGridScale = uniforms.uPusherGridScale;
     shader.uniforms.uHeightMul = uniforms.uHeightMul;
 
     shader.vertexShader = replaceOrWarn(
@@ -226,6 +223,9 @@ export function makeGrassMaterial(biome, opts = {}) {
         #define MAX_PUSHERS ${MAX_PUSHERS}
         uniform int  uPusherCount;
         uniform vec4 uPushers[MAX_PUSHERS];
+        #define PUSHER_GRID_SIZE ${PUSHER_GRID_SIZE}
+        uniform highp uvec4 uPusherMasks[PUSHER_GRID_SIZE];
+        uniform float uPusherGridScale;
         ${GLSL_HASH2_G}
         ${GLSL_VALUE_NOISE_G}`,
       "grass.vertex.common"
@@ -236,7 +236,7 @@ export function makeGrassMaterial(biome, opts = {}) {
       `#include <begin_vertex>
         {
           #ifdef USE_INSTANCING
-            vec4 wp4 = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
+            vec4 wp4 = modelMatrix * (instanceMatrix * vec4(transformed, 1.0));
             // World-space images of mesh-local X and Z axes (instanceMatrix
             // is the source of the per-blade random Y yaw + uniform XZ
             // scale). Used below to inverse-rotate world-space bend deltas
@@ -253,49 +253,59 @@ export function makeGrassMaterial(biome, opts = {}) {
             float invXZScaleSq = 1.0;
           #endif
           vec2 worldXZ = wp4.xz;
-          vec2 windFlow = uTime * uWindSpeed * uWindDir;
-          float a = gNoise(worldXZ * uWindScale - windFlow);
-          float b = gNoise(worldXZ * uWindScale * 2.3 - windFlow * 1.7);
-          float gust = 0.7 * a + 0.3 * b;
-          vTipFactor = aTipFactor * (1.0 + (gust - 0.5) * 0.34 * min(uWindStrength, 1.0));
-          float swirl = (gust - 0.5) * 0.6;
-          float cs = cos(swirl), sn = sin(swirl);
-          vec2 bendDir = vec2(
-            uWindDir.x * cs - uWindDir.y * sn,
-            uWindDir.x * sn + uWindDir.y * cs
-          );
-          float amp = aTipFactor * aTipFactor
-                    * uWindStrength
-                    * gust
-                    * (0.75 + 0.5 * aWindSeed);
-          vec2 windWorld = bendDir * amp * 0.18;
-          transformed.x += dot(axW, windWorld) * invXZScaleSq;
-          transformed.z += dot(azW, windWorld) * invXZScaleSq;
-          // Creature push: bend blades radially outward from each pusher's
-          // XZ. Roots stay anchored, while the under-body core lets mid-blade
-          // vertices participate and compresses height so grass lays flatter
-          // without being sunk below the ground.
-          for (int pi = 0; pi < MAX_PUSHERS; pi++) {
-            if (pi >= uPusherCount) break;
-            vec4 push = uPushers[pi];
-            float pr = push.z;
-            if (pr < 0.001) continue;
-            vec2 pd = worldXZ - push.xy;
-            float pd2 = dot(pd, pd);
-            float pr2 = pr * pr;
-            if (pd2 > pr2) continue;
-            float pdl = sqrt(pd2);
-            vec2 pdir = pdl > 0.0001 ? pd / pdl : vec2(1.0, 0.0);
-            float ft = 1.0 - pdl / pr;
-            float pushFalloff = ft * ft;
-            float pushCore = smoothstep(0.35, 0.85, ft);
-            float pushBladeWeight = mix(aTipFactor * aTipFactor, aTipFactor * (0.45 + 0.55 * aTipFactor), pushCore);
-            float pushAmp = pushBladeWeight * pushFalloff * push.w;
-            vec2 pushWorld = pdir * pushAmp * mix(1.0, 1.15, pushCore);
-            float pushFlatten = pushFalloff * pushCore * 0.65;
-            transformed.x += dot(axW, pushWorld) * invXZScaleSq;
-            transformed.z += dot(azW, pushWorld) * invXZScaleSq;
-            transformed.y *= 1.0 - pushFlatten;
+          vTipFactor = 0.0;
+          if (aTipFactor > 0.0) {
+            vec2 windFlow = uTime * uWindSpeed * uWindDir;
+            float a = gNoise(worldXZ * uWindScale - windFlow);
+            float b = gNoise(worldXZ * uWindScale * 2.3 - windFlow * 1.7);
+            float gust = 0.7 * a + 0.3 * b;
+            vTipFactor = aTipFactor * (1.0 + (gust - 0.5) * 0.34 * min(uWindStrength, 1.0));
+            float swirl = (gust - 0.5) * 0.6;
+            float cs = cos(swirl), sn = sin(swirl);
+            vec2 bendDir = vec2(
+              uWindDir.x * cs - uWindDir.y * sn,
+              uWindDir.x * sn + uWindDir.y * cs
+            );
+            float amp = aTipFactor * aTipFactor
+                      * uWindStrength
+                      * gust
+                      * (0.75 + 0.5 * aWindSeed);
+            vec2 windWorld = bendDir * amp * 0.18;
+            transformed.x += dot(axW, windWorld) * invXZScaleSq;
+            transformed.z += dot(azW, windWorld) * invXZScaleSq;
+            if (uPusherCount > 0) {
+              vec2 cell = floor(worldXZ * uPusherGridScale + float(PUSHER_GRID_SIZE) * 0.5);
+              ivec2 bin = ivec2(clamp(cell, 0.0, float(PUSHER_GRID_SIZE - 1)));
+              uvec2 candidates = uPusherMasks[bin.x].xy & uPusherMasks[bin.y].zw;
+              // Visit only set bits, in slot order. GLSL ES 3.00 has no findLSB:
+              // each isolated power of two has an exact float exponent.
+              while ((candidates.x | candidates.y) != 0u) {
+                int word = candidates.x != 0u ? 0 : 1;
+                uint bits = candidates[word];
+                uint bit = bits & (~bits + 1u);
+                candidates[word] = bits & (bits - 1u);
+                int pi = word * 32 + int(floatBitsToUint(float(bit)) >> 23u) - 127;
+                vec4 push = uPushers[pi];
+                float pr = push.z;
+                if (pr < 0.001) continue;
+                vec2 pd = worldXZ - push.xy;
+                float pd2 = dot(pd, pd);
+                float pr2 = pr * pr;
+                if (pd2 > pr2) continue;
+                float pdl = sqrt(pd2);
+                vec2 pdir = pdl > 0.0001 ? pd / pdl : vec2(1.0, 0.0);
+                float ft = 1.0 - pdl / pr;
+                float pushFalloff = ft * ft;
+                float pushCore = smoothstep(0.35, 0.85, ft);
+                float pushBladeWeight = mix(aTipFactor * aTipFactor, aTipFactor * (0.45 + 0.55 * aTipFactor), pushCore);
+                float pushAmp = pushBladeWeight * pushFalloff * push.w;
+                vec2 pushWorld = pdir * pushAmp * mix(1.0, 1.15, pushCore);
+                float pushFlatten = pushFalloff * pushCore * 0.65;
+                transformed.x += dot(axW, pushWorld) * invXZScaleSq;
+                transformed.z += dot(azW, pushWorld) * invXZScaleSq;
+                transformed.y *= 1.0 - pushFlatten;
+              }
+            }
           }
           float dist = length(worldXZ - uCameraXZ);
           float fade = mix(1.0, 1.0 - smoothstep(uFadeStart, uFadeEnd, dist), uFadeEnabled);
@@ -506,6 +516,35 @@ export function makeGrassField(
   return mesh;
 }
 
+/** @param {number} scaled - world coordinate in grid cells. */
+function pusherBin(scaled) {
+  return Math.max(0, Math.min(PUSHER_GRID_SIZE - 1, Math.floor(scaled + PUSHER_GRID_SIZE / 2)));
+}
+
+/**
+ * Each bin stores two X words and two Z words. Intersecting a column and a
+ * row in the shader conservatively selects nearby circles without a texture.
+ * @param {object} uniforms - grass field uniforms.
+ * @param {number} worldScale
+ */
+function indexPushers(uniforms, worldScale) {
+  const masks = uniforms.uPusherMasks.value;
+  masks.fill(0);
+  const scale = Math.fround(PUSHER_GRID_SIZE / (state.ISLAND_SIZE * worldScale));
+  uniforms.uPusherGridScale.value = scale;
+  for (let i = 0; i < uniforms.uPusherCount.value; i++) {
+    const { x, y: z, z: radius } = uniforms.uPushers.value[i];
+    // Include bin boundaries despite float rounding of shader coordinates.
+    const extent = radius * scale + 0.0001;
+    const minX = pusherBin(x * scale - extent), maxX = pusherBin(x * scale + extent);
+    const minZ = pusherBin(z * scale - extent), maxZ = pusherBin(z * scale + extent);
+    const word = i >>> 5;
+    const bit = 1 << (i & 31);
+    for (let j = minX; j <= maxX; j++) masks[4 * j + word] |= bit;
+    for (let j = minZ; j <= maxZ; j++) masks[4 * j + word + 2] |= bit;
+  }
+}
+
 /**
  * Per-frame grass upkeep: updates the camera-distance fade center, and
  * rebuilds the creature → grass push-pusher array from `state.creatures`
@@ -567,4 +606,5 @@ export function stepGrass(camera, fadeCenter = camera?.position) {
 
   for (let i = n; i < MAX; i++) pushers[i].set(0, 0, 0, 0);
   state.grass.uniforms.uPusherCount.value = n;
+  indexPushers(state.grass.uniforms, ws);
 }

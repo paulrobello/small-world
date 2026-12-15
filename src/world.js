@@ -228,6 +228,11 @@ export function updateDayNight(t) {
   // Sky dome zenith/horizon + mountain layer tint follow the day/night curve
   updateSkyColors(state.skyDome, state.mountains, dn, liftedDay, nightAmt);
 
+  if (state.clouds) {
+    const tint = state.clouds.material.uniforms.uTint.value;
+    blendPalette(tint, state.clouds.userData.baseTint, dn.duskSky, dn.nightSky, liftedDay);
+  }
+
   // Stars + aurora fade in at night. Start visible around dusk and ramp to
   // full opacity at deep night so the transition feels like dimming up the
   // sky-noise rather than punching them in suddenly.
@@ -235,12 +240,14 @@ export function updateDayNight(t) {
     const u = state.starfield.material.uniforms;
     u.uTime.value = t;
     u.uAlpha.value = Math.max(0, nightAmt - 0.25) * 1.4;
+    state.starfield.material.visible = u.uAlpha.value > 0;
   }
   if (state.aurora) {
     for (const m of state.aurora.userData.curtains) {
       const u = m.material.uniforms;
       u.uTime.value = t;
       u.uAlpha.value = Math.max(0, nightAmt - 0.2) * 1.3;
+      m.material.visible = u.uAlpha.value > 0;
     }
   }
 }
