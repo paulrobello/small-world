@@ -114,22 +114,19 @@ export function grassHeightScaleAt(x, z, index) {
  * merges two copies of this rotated 90° apart into a "crossed" blade; inspect
  * mode's single-tuft specimen (`inspect.js`) uses one directly so it shares
  * the exact same taper/attribute shape as the production field.
- * @returns {THREE.PlaneGeometry}
+ * @returns {THREE.BufferGeometry}
  */
 export function makeGrassBladeGeometry() {
-  const g = new THREE.PlaneGeometry(0.10, 0.34, 1, 3);
-  const pos = g.attributes.position;
-  const tipFactors = new Float32Array(pos.count);
-  for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i) + 0.17;
-    pos.setY(i, y);
-    // Quadratic taper: full width at base, pinches to a point at the tip.
-    const t = Math.min(1, y / 0.34);
-    const taper = 1.0 - t * t;
-    pos.setX(i, pos.getX(i) * taper);
-    tipFactors[i] = t;
-  }
-  g.setAttribute("aTipFactor", new THREE.BufferAttribute(tipFactors, 1));
+  // The 80%-width bend row keeps the original taper's projected area.
+  // A single shared tip avoids a collapsed triangle on each plane.
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute([
+    -0.05, 0, 0,      0.05, 0, 0,
+    -0.04, 0.17, 0,   0.04, 0.17, 0,
+    0, 0.34, 0,
+  ], 3));
+  g.setAttribute("aTipFactor", new THREE.Float32BufferAttribute([0, 0, 0.5, 0.5, 1], 1));
+  g.setIndex([0, 1, 2, 2, 1, 3, 2, 3, 4]);
   return g;
 }
 
@@ -171,7 +168,6 @@ export function makeGrassMaterial(biome, opts = {}) {
     color: baseCol,
     roughness: 0.95,
     side: THREE.DoubleSide,
-    vertexColors: true,
   });
 
   const wdAngle = Math.random() * Math.PI * 2;
@@ -238,7 +234,6 @@ export function makeGrassMaterial(biome, opts = {}) {
       shader.vertexShader,
       "#include <begin_vertex>",
       `#include <begin_vertex>
-        vTipFactor = aTipFactor;
         {
           #ifdef USE_INSTANCING
             vec4 wp4 = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
@@ -262,6 +257,7 @@ export function makeGrassMaterial(biome, opts = {}) {
           float a = gNoise(worldXZ * uWindScale - windFlow);
           float b = gNoise(worldXZ * uWindScale * 2.3 - windFlow * 1.7);
           float gust = 0.7 * a + 0.3 * b;
+          vTipFactor = aTipFactor * (1.0 + (gust - 0.5) * 0.34 * min(uWindStrength, 1.0));
           float swirl = (gust - 0.5) * 0.6;
           float cs = cos(swirl), sn = sin(swirl);
           vec2 bendDir = vec2(
@@ -318,13 +314,39 @@ export function makeGrassMaterial(biome, opts = {}) {
         "grass.fragment.common"
       ),
       "#include <color_fragment>",
-      "#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, uTipColor, vTipFactor * 0.85);",
+      "diffuseColor.rgb = mix(diffuseColor.rgb, uTipColor, vTipFactor * 0.85);\n#include <color_fragment>",
       "grass.fragment.color_fragment"
     );
   };
   mat.needsUpdate = true;
 
   return { blade, material: mat, uniforms, baseCol };
+}
+
+/**
+ * Tint the whole root-to-tip gradient in broad, wind-aligned swaths.
+ * @param {THREE.InstancedMesh} mesh
+ * @param {number} count - includes slots reserved for live density changes
+ * @param {(x: number, z: number) => number} noise - seeded clump noise
+ * @param {THREE.Vector2} windDir
+ * @param {number} [scale] - compensate for the smaller inspect-mode disc
+ */
+export function tintGrassField(mesh, count, noise, windDir, scale = 1) {
+  const matrices = mesh.instanceMatrix.array;
+  const colors = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const x = matrices[i * 16 + 12] * scale;
+    const z = matrices[i * 16 + 14] * scale;
+    const along = x * windDir.x + z * windDir.y;
+    const across = z * windDir.x - x * windDir.y;
+    // Preserve both per-blade rolls in the seeded world-generation stream.
+    const warmth = noise(along * 0.055, across * 0.13) + (Math.random() - 0.5) * 0.32;
+    const value = 0.88 + Math.random() * 0.24;
+    colors[i * 3] = value * (1.05 + warmth * 0.52);
+    colors[i * 3 + 1] = value * (1.0 + warmth * 0.21);
+    colors[i * 3 + 2] = value * (1.0 - warmth * 0.24);
+  }
+  mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
 }
 
 function pointInExcludedCapsule(x, z, c) {
@@ -380,7 +402,7 @@ export function makeGrassField(
   const maxCount = Math.ceil(nominalCount * (opts.maxDensityMultiplier ?? MAX_DENSITY_MULTIPLIER));
   const count = maxCount;
 
-  const { blade, material: mat, uniforms, baseCol } = makeGrassMaterial(biome);
+  const { blade, material: mat, uniforms } = makeGrassMaterial(biome);
 
   const mesh = new THREE.InstancedMesh(blade, mat, count);
   mesh.receiveShadow = true;
@@ -473,20 +495,7 @@ export function makeGrassField(
   for (let i = 0; i < maxPlaced; i++) windSeeds[i] = Math.random();
   blade.setAttribute("aWindSeed", new THREE.InstancedBufferAttribute(windSeeds, 1));
 
-  const colors = new Float32Array(maxPlaced * 3);
-  const tmp = new THREE.Color();
-  for (let i = 0; i < maxPlaced; i++) {
-    tmp.copy(baseCol).offsetHSL(
-      (Math.random() - 0.5) * 0.08,
-      0,
-      (Math.random() - 0.5) * 0.10
-    );
-    colors[i * 3 + 0] = baseCol.r > 0 ? tmp.r / baseCol.r : 1;
-    colors[i * 3 + 1] = baseCol.g > 0 ? tmp.g / baseCol.g : 1;
-    colors[i * 3 + 2] = baseCol.b > 0 ? tmp.b / baseCol.b : 1;
-  }
-  mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
-  mesh.instanceColor.needsUpdate = true;
+  tintGrassField(mesh, maxPlaced, clumpNoise, uniforms.uWindDir.value);
 
   // Apply the user's initial height multiplier (the uniform default is
   // 1.0, but settings may have been persisted from a previous session).

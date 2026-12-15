@@ -7,7 +7,7 @@ import { FLORA_BUILDERS, resetFloraPool } from "./flora.js";
 import { mulberry32 } from "./seed.js";
 import { jitterGeo, applyWindSway } from "./util.js";
 import { BLOOM_LAYER } from "./postfx.js";
-import { makeGrassMaterial, makeGrassBladeGeometry } from "./grass.js";
+import { makeGrassMaterial, makeGrassBladeGeometry, tintGrassField } from "./grass.js";
 import {
   _wfStemGeo,
   _wfStemMat,
@@ -244,7 +244,7 @@ const INSPECT_SCENERY_BUILDERS = {
     // noise, clump-height variation) with camera fade disabled so blades
     // stay full-height at inspect distance. Lets us visually verify the
     // shader and per-blade variation without orbiting the whole world.
-    const { blade, material: mat, baseCol } = makeGrassMaterial(biome, {
+    const { blade, material: mat, uniforms } = makeGrassMaterial(biome, {
       disableFade: true,
     });
 
@@ -296,20 +296,7 @@ const INSPECT_SCENERY_BUILDERS = {
     for (let i = 0; i < mesh.count; i++) windSeeds[i] = Math.random();
     blade.setAttribute("aWindSeed", new THREE.InstancedBufferAttribute(windSeeds, 1));
 
-    const colors = new Float32Array(mesh.count * 3);
-    const tmp = new THREE.Color();
-    for (let i = 0; i < mesh.count; i++) {
-      tmp.copy(baseCol).offsetHSL(
-        (Math.random() - 0.5) * 0.08,
-        0,
-        (Math.random() - 0.5) * 0.10
-      );
-      colors[i * 3 + 0] = tmp.r / baseCol.r || 1;
-      colors[i * 3 + 1] = tmp.g / baseCol.g || 1;
-      colors[i * 3 + 2] = tmp.b / baseCol.b || 1;
-    }
-    mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
-    mesh.instanceColor.needsUpdate = true;
+    tintGrassField(mesh, mesh.count, clumpNoise, uniforms.uWindDir.value, 6);
 
     const g = new THREE.Group();
     g.add(mesh);

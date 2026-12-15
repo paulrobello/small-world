@@ -52,7 +52,7 @@ Runtime dependencies (three.js, simplex-noise) are installed via npm and bundled
 
 ## Testing
 
-`make test` runs the full suite: every `tests/*.test.mjs` file via plain `node` (no test runner/framework — each file asserts with `node:assert/strict` and exits non-zero on failure). `make checkall` runs `make test` followed by `make lint` and `make build`.
+`make test` runs the full suite: every `tests/*.test.mjs` file via plain `node` (no test runner/framework — each file asserts with `node:assert/strict` and exits non-zero on failure). `make checkall` runs `make lint`, then `make test` and `make build`.
 
 To run a single test:
 
@@ -83,7 +83,7 @@ CI reads `package.json` and passes the version to the build, so the deployed sit
 
 ## Release/deploy
 
-Pushing to `main` triggers the GitHub Actions workflow (`.github/workflows/deploy.yml`) which runs `npm ci && npm run build` and deploys the `dist/` output to GitHub Pages. The `CNAME` file (`small-world.pardev.net`) is copied into the build output for the custom domain. `dist/` is gitignored — only source files are tracked; the bundle is built fresh by CI on every push.
+Pushing to `main` triggers the GitHub Actions workflow (`.github/workflows/deploy.yml`) which runs `npm ci && make checkall-ci` and deploys the `dist/` output to GitHub Pages. The `CNAME` file (`small-world.pardev.net`) is copied into the build output for the custom domain. `dist/` is gitignored — only source files are tracked; the bundle is built fresh by CI on every push.
 
 Biome music is not shipped through GitHub Pages. `src/music.js` streams tracks from `https://static.pardev.net/small-world/music/`, backed by `/docker/static/data/small-world/music/` on `lenny1`. Keep `public/music/` gitignored; it is only a local staging/convenience folder for MP3s before copying them to the static host.
 
