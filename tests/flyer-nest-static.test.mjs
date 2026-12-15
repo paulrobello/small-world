@@ -70,11 +70,15 @@ assert(ring, 'flyer_nest should build an outer ring mesh from a torus geometry.'
 assert.equal(ring.geometry.parameters.radius, 0.558, 'flyer_nest outer ring radius should be 0.558.');
 assert.equal(ring.geometry.parameters.tube, 0.252, 'flyer_nest outer ring tube radius should be 0.252.');
 
-const twigs = nest.children.filter((c) => c !== bowl && c !== ring);
-assert.equal(twigs.length, 18, 'flyer_nest should build 18 twigs around the bowl.');
-assert(twigs.every((twig) => twig.castShadow), 'flyer_nest twigs should cast shadows.');
-const twigMaterials = new Set(twigs.map((twig) => twig.material));
-assert.equal(twigMaterials.size, 2, 'flyer_nest twigs should alternate between the base and light-highlight twig materials.');
+const twigs = nest.children.find(c => c.isInstancedMesh);
+assert.equal(twigs.count, 18, 'flyer_nest should build 18 twigs around the bowl in one batch.');
+assert(twigs.castShadow, 'flyer_nest twigs should cast shadows.');
+const twigColors = new Set();
+for (let i = 0; i < twigs.count; i++) {
+  twigColors.add(twigs.instanceColor.array.slice(i * 3, i * 3 + 3).join(','));
+}
+assert.equal(twigColors.size, 2, 'flyer_nest twigs should alternate between base and light-highlight tints.');
+assert(twigs.material.map?.isTexture, 'the twig batch retains the woven material.');
 
 assert.equal(nest.userData.capTopY, 0.387, 'flyer_nest should publish an explicit perch cap height.');
 assert.equal(nest.userData.perchRadius, 0.612, 'flyer_nest should publish an explicit perch radius.');

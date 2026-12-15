@@ -245,6 +245,38 @@ function ringFindAt(tr, distance, out) {
 export { makeRingTrail };
 
 /**
+ * A raised spiral with both edges tucked into the curved shell. Each row
+ * spans the inner edge, crest and outer edge of the same ridge.
+ * @param {number} radius
+ * @returns {THREE.BufferGeometry}
+ */
+function shellSpiral(radius) {
+  const vertices = [];
+  const indices = [];
+  const steps = 30;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const angle = t * Math.PI * 2.8 - 0.9;
+    const taper = Math.min(1, i / 2, (steps - i) / 2);
+    for (const edge of [-1, 0, 1]) {
+      const r = radius * (0.07 + 0.70 * t + edge * (0.055 + 0.035 * t));
+      const x = Math.sqrt(radius * radius - r * r);
+      const relief = edge === 0 ? 0.065 * taper : 0;
+      vertices.push(x - 0.045 + relief, r * Math.sin(angle), r * Math.cos(angle));
+    }
+    if (i === steps) continue;
+    for (let j = i * 3; j < i * 3 + 2; j++) {
+      indices.push(j, j + 3, j + 1, j + 1, j + 3, j + 4);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
  * Build one caterpillar (or, with `opts.kind === "snail"`, a snail) entity:
  * a head + 2-8 body segments that follow the head's trail, with a
  * pre-seeded trail so segments aren't stacked at frame 0.
@@ -329,7 +361,7 @@ export function makeCaterpillar(biome, opts = {}) {
   }));
   const pupilMat = pooled("pupil.mat", makePupilMaterial);
   const eyeGeo = pooled("eye.geo", () => new THREE.SphereGeometry(0.09, 10, 8));
-  const pupilGeo = pooled("pupil.geo", () => new THREE.SphereGeometry(0.04, 8, 8));
+  const pupilGeo = pooled("pupil.geo", () => new THREE.SphereGeometry(0.04, 8, 6));
   // Eye depth follows segRadius so the eye sits inside the head sphere
   // and only the pupil protrudes — the old hardcoded z=0.24 was sized for
   // caterpillars (segRadius 0.28) and put snail eyes (segRadius 0.24) right
@@ -389,8 +421,8 @@ export function makeCaterpillar(biome, opts = {}) {
   // last body segment, in a contrasting color so it reads as a shell.
   if (isSnail) {
     const shellCol = baseCol.clone().offsetHSL(0.08, -0.05, -0.18);
-    const shellGeo = jitterGeo(new THREE.IcosahedronGeometry(segRadius * 1.7, segDetail), 0.04);
-    shellGeo.scale(1.0, 0.95, 0.9);
+    const shellRadius = segRadius * 1.7;
+    const shellGeo = jitterGeo(new THREE.IcosahedronGeometry(shellRadius, segDetail), 0.01);
     const shell = new THREE.Mesh(
       shellGeo,
       new THREE.MeshStandardMaterial({
@@ -402,20 +434,16 @@ export function makeCaterpillar(biome, opts = {}) {
     );
     // sit on top of the back segment, slightly forward
     shell.position.set(0, segRadius * 0.55, segRadius * 0.1);
+    shell.scale.set(0.88, 0.98, 0.96);
     shell.castShadow = true;
-    // a couple of darker "ridges" — small thin rings around the equator
     const ridgeMat = new THREE.MeshStandardMaterial({
       name: "snail.ridge.mat.smooth",
-      color: shellCol.clone().offsetHSL(0, 0, -0.18),
+      color: shellCol.clone().lerp(new THREE.Color(0xffe2ad), 0.58),
     });
-    for (let r = 0; r < 2; r++) {
-      const ring = new THREE.Mesh(
-        new THREE.TorusGeometry(segRadius * 1.25 - r * 0.07, 0.015, 6, 16),
-        ridgeMat
-      );
-      ring.rotation.x = Math.PI / 2;
-      ring.position.y = -0.04 + r * 0.07;
-      shell.add(ring);
+    for (const side of [-1, 1]) {
+      const spiral = new THREE.Mesh(shellSpiral(shellRadius), ridgeMat);
+      spiral.scale.x = side;
+      shell.add(spiral);
     }
     segments[segments.length - 1].add(shell);
   }

@@ -36,21 +36,25 @@ export function flyer_nest(biome) {
       flatShading: true,
       roughness: 0.96,
     });
-    const lightTwigColor = nestPalette.light;
-    const twigLightMat = makeFlyerNestPBRMaterial({
-      color: lightTwigColor,
+    const twigMat = makeFlyerNestPBRMaterial({
+      color: nestPalette.light,
       flatShading: true,
       roughness: 0.94,
     });
+    twigMat.color.set(0xffffff);
     const outerRingGeo = pooled("flyer_nest.outerRing.geo", () => {
-      const geo = new THREE.TorusGeometry(0.558, 0.252, 8, 24);
+      const geo = new THREE.TorusGeometry(0.558, 0.252, 6, 18);
       geo.rotateX(Math.PI / 2);
       geo.scale(1, 0.62, 1);
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        if (p.getY(i) < -0.01) p.setY(i, -0.185);
+      }
       geo.computeVertexNormals();
       return geo;
     });
     const innerBowlGeo = pooled("flyer_nest.innerBowl.geo", () => {
-      const geo = new THREE.CircleGeometry(0.558, 28);
+      const geo = new THREE.CircleGeometry(0.558, 18);
       geo.rotateX(-Math.PI / 2);
       const pos = geo.attributes.position;
       for (let i = 0; i < pos.count; i++) {
@@ -73,25 +77,39 @@ export function flyer_nest(biome) {
     ring.receiveShadow = true;
     g.add(ring);
 
-    const twigGeo = pooled("flyer_nest.twig.geo", () => {
-      const geo = new THREE.CylinderGeometry(0.0432, 0.0612, 1, 5);
-      geo.computeVertexNormals();
-      return geo;
-    });
+    const twigGeo = pooled("flyer_nest.twig.geo", () =>
+      new THREE.CylinderGeometry(0.029, 0.058, 1, 4)
+    );
     const up = new THREE.Vector3(0, 1, 0);
+    const position = new THREE.Vector3();
+    const rotation = new THREE.Quaternion();
+    const twist = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    const matrix = new THREE.Matrix4();
+    let twigs;
+    const straw = new THREE.Color("#ffdc95");
+    const dark = twigMat.map ? nestColor.clone().lerp(new THREE.Color("#e7b68b"), 0.72) : nestColor;
+    const light = nestPalette.light.lerp(straw, twigMat.map ? 0.8 : 0.35);
     for (let i = 0; i < 18; i++) {
       const a = (i / 18) * Math.PI * 2 + (Math.random() - 0.5) * 0.20;
       const len = 0.342 + Math.random() * 0.306;
-      const radius = 0.378 + Math.random() * 0.162;
-      const tangent = new THREE.Vector3(-Math.sin(a), 0.10 + Math.random() * 0.10, Math.cos(a)).normalize();
-      const twig = new THREE.Mesh(twigGeo, i % 4 === 1 || i % 7 === 3 ? twigLightMat : mat);
-      twig.position.set(Math.cos(a) * radius, 0.207 + Math.random() * 0.072, Math.sin(a) * radius);
-      twig.quaternion.setFromUnitVectors(up, tangent);
-      twig.rotateY((Math.random() - 0.5) * 0.65);
-      twig.scale.setScalar(0.9 + Math.random() * 0.25);
-      twig.scale.y = len;
-      twig.castShadow = true;
-      g.add(twig);
+      const radius = 0.47 + Math.random() * 0.21;
+      const slope = (i % 2 ? 1 : -1) * (0.06 + Math.random() * 0.04);
+      const tangent = new THREE.Vector3(-Math.sin(a), slope, Math.cos(a)).normalize();
+      if (i === 0) {
+        twigs = new THREE.InstancedMesh(twigGeo, twigMat, 18);
+        twigs.castShadow = true;
+        g.add(twigs);
+      } else {
+        skipFloraUUIDs(1);
+      }
+      position.set(Math.cos(a) * radius, 0.316 + Math.random() * 0.016, Math.sin(a) * radius);
+      rotation.setFromUnitVectors(up, tangent);
+      rotation.multiply(twist.setFromAxisAngle(up, (Math.random() - 0.5) * 0.65));
+      scale.setScalar(0.9 + Math.random() * 0.25);
+      scale.y = len;
+      twigs.setMatrixAt(i, matrix.compose(position, rotation, scale));
+      twigs.setColorAt(i, i % 4 === 1 || i % 7 === 3 ? light : dark);
     }
 
     g.userData.capTopY = 0.387;
@@ -142,47 +160,82 @@ export function deadtree(biome) {
     }
     return g;
 }
+
 /**
- * Builds a faceted cluster of 3-5 emissive icosahedron shards sharing roots so
+ * @param {object} biome
+ * @returns {THREE.BufferGeometry}
+ */
+function crystalGeometry(biome) {
+  let cached = true;
+  const geometry = pooled("crystal.geo", () => {
+    cached = false;
+    const geo = new THREE.CylinderGeometry(1, 0.72, 1.44, 4).translate(0, 0.72, 0);
+    const p = geo.attributes.position;
+    const colors = new THREE.BufferAttribute(new Float32Array(p.count * 3), 3);
+    const tint = new THREE.Color(biome.accent);
+    const root = tint.clone().multiplyScalar(0.35);
+    const shoulder = tint.clone().lerp(new THREE.Color(biome.sun), 0.32);
+    const tip = new THREE.Color("#fff8ec");
+    for (let j = 0; j < p.count; j++) {
+      const crown = p.getY(j) > 1 && p.getX(j) === 0 && p.getZ(j) === 0;
+      if (crown) p.setXYZ(j, 0.13, 2, 0);
+      const c = crown ? tip : p.getY(j) > 1 ? shoulder : root;
+      colors.setXYZ(j, c.r, c.g, c.b);
+    }
+    geo.setAttribute("color", colors);
+    geo.computeVertexNormals();
+    return geo;
+  });
+  if (cached) skipFloraUUIDs(1);
+  return geometry;
+}
+
+/**
+ * Builds a faceted cluster of 3-5 emissive prisms sharing roots so
  * they read as one crystal formation. Shards are enrolled in the bloom layer.
  * Registered in `FLORA_BUILDERS` under the `"crystal"` key.
  * @param {object} biome - Biome config; reads `biome.accent` for the emissive tint.
- * @returns {THREE.Group} Mesh-local group of shard meshes, no userData.
+ * @returns {THREE.Group} Mesh-local group of instanced shards, no userData.
  */
 export function crystal(biome) {
     const g = new THREE.Group();
     const mat = pooled("crystal.mat", () => {
       const tint = new THREE.Color(biome.accent);
       return new THREE.MeshStandardMaterial({
-        color: tint,
+        vertexColors: true,
         emissive: tint.clone().multiplyScalar(0.4),
         flatShading: true,
-        roughness: 0.35,
+        roughness: 0.28,
         metalness: 0.1,
       });
     });
-    const shards = 3 + Math.floor(Math.random() * 3); // 3–5
+    const shards = 3 + Math.floor(Math.random() * 3);
+    const position = new THREE.Vector3();
+    const rotation = new THREE.Quaternion();
+    const euler = new THREE.Euler(0, 0, 0, "YXZ");
+    const scale = new THREE.Vector3();
+    const matrix = new THREE.Matrix4();
+    let cluster;
     for (let i = 0; i < shards; i++) {
       const r = 0.1 + Math.random() * 0.12;
-      const geo = new THREE.IcosahedronGeometry(r, 0);
-      geo.translate(0, r, 0); // pivot at the base so tilted shards stay rooted together
-      const shard = new THREE.Mesh(geo, mat);
+      if (i === 0) {
+        const geo = crystalGeometry(biome);
+        cluster = new THREE.InstancedMesh(geo, mat, shards);
+        cluster.castShadow = true;
+        cluster.layers.enable(BLOOM_LAYER);
+        g.add(cluster);
+      } else {
+        skipFloraUUIDs(2);
+      }
       const a = (i / shards) * Math.PI * 2 + Math.random() * 0.5;
       const isCenter = i === 0;
       const tilt = isCenter ? 0.04 : 0.34 + Math.random() * 0.32;
       const rootOff = isCenter ? 0 : 0.025 + Math.random() * 0.035;
       const heightScale = isCenter ? 1.95 + Math.random() * 0.45 : 1.35 + Math.random() * 0.65;
-      // Tilt side shards outward from nearby shared roots so the bases touch
-      // and the whole cluster reads as one faceted crystal instead of posts.
-      shard.position.set(Math.cos(a) * rootOff, 0.02, Math.sin(a) * rootOff);
-      shard.scale.set(0.55, heightScale, 0.55);
-      shard.rotation.order = "YXZ";
-      shard.rotation.y = a;
-      shard.rotation.x = -tilt;
-      shard.rotation.z = (Math.random() - 0.5) * 0.10;
-      shard.castShadow = true;
-      shard.layers.enable(BLOOM_LAYER);
-      g.add(shard);
+      position.set(Math.cos(a) * rootOff, 0.02, Math.sin(a) * rootOff);
+      scale.set(0.63 * r, heightScale * r, 0.63 * r);
+      rotation.setFromEuler(euler.set(tilt, Math.PI / 2 - a, (Math.random() - 0.5) * 0.10));
+      cluster.setMatrixAt(i, matrix.compose(position, rotation, scale));
     }
     return g;
 }
@@ -420,8 +473,8 @@ export function fairyring(biome) {
     return g;
 }
 /**
- * Builds a hanging paper-lantern: a tethered pole topped with an emissive orb and
- * a soft additive halo. Orb and halo are enrolled in the bloom layer.
+ * Builds a paper lantern with a flared foot and roof on a slender pole.
+ * The shade and additive halo are enrolled in the bloom layer.
  * Registered in `FLORA_BUILDERS` under the `"lantern"` key.
  * @param {object} biome - Biome config; reads `biome.cliff` for the tether tint and
  *   `biome.accent` for the orb/halo glow color.
@@ -437,32 +490,54 @@ export function lantern(biome) {
         roughness: 1,
       })
     );
-    const tether = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.012, 0.012, tetherH, 4),
-      tetherMat
-    );
-    tether.position.y = tetherH / 2;
-    g.add(tether);
-    const orbGeo = pooled("lantern.orb.geo", () => new THREE.IcosahedronGeometry(0.12, 1));
+    const y = tetherH + 0.05;
+    const frame = new THREE.LatheGeometry([
+      new THREE.Vector2(0.019, 0),
+      new THREE.Vector2(0.014, y - 0.19),
+      new THREE.Vector2(0.106, y - 0.14),
+      new THREE.Vector2(0.095, y - 0.115),
+      new THREE.Vector2(0.095, y + 0.115),
+      new THREE.Vector2(0.158, y + 0.122),
+      new THREE.Vector2(0.036, y + 0.182),
+      new THREE.Vector2(0, y + 0.208),
+    ], 6);
+    g.add(new THREE.Mesh(frame, tetherMat));
+    const orbGeo = pooled("lantern.orb.geo", () => {
+      const geo = new THREE.LatheGeometry([
+        new THREE.Vector2(0.082, -0.134),
+        new THREE.Vector2(0.136, -0.071),
+        new THREE.Vector2(0.136, 0.071),
+        new THREE.Vector2(0.082, 0.134),
+      ], 8);
+      const edge = new THREE.Color(biome.accent).multiplyScalar(0.36);
+      const center = new THREE.Color("#fff3c0");
+      const colors = new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 3), 3);
+      for (let i = 0; i < colors.count; i++) {
+        const c = Math.abs(geo.attributes.position.getY(i)) > 0.1 ? edge : center;
+        colors.setXYZ(i, c.r, c.g, c.b);
+      }
+      geo.setAttribute("color", colors);
+      return geo;
+    });
     const orbMat = pooled("lantern.orb.mat", () => {
       const glowCol = new THREE.Color(biome.accent);
       return new THREE.MeshStandardMaterial({
-        color: glowCol,
+        vertexColors: true,
         emissive: glowCol.clone().multiplyScalar(0.9),
         flatShading: true,
         roughness: 0.4,
       });
     });
     const orb = new THREE.Mesh(orbGeo, orbMat);
-    orb.position.y = tetherH + 0.05;
+    orb.position.y = y;
     orb.layers.enable(BLOOM_LAYER);
     g.add(orb);
-    const haloGeo = pooled("lantern.halo.geo", () => new THREE.IcosahedronGeometry(0.2, 1));
+    const haloGeo = pooled("lantern.halo.geo", () => new THREE.IcosahedronGeometry(0.245, 0));
     const haloMat = pooled("lantern.halo.mat", () =>
       new THREE.MeshBasicMaterial({
         color: new THREE.Color(biome.accent),
         transparent: true,
-        opacity: 0.18,
+        opacity: 0.12,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })

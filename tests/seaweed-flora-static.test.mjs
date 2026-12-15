@@ -2,12 +2,12 @@
 // and its per-biome spawn weighting. Protects: only the coral atoll biome
 // spawns seaweed (double-weighted alongside branching/brain/cup coral), and
 // the builder produces multi-segment wind-swaying blades with the
-// surfaceReachRange/baseHeight metadata world.js needs to clamp seaweed
-// height to water depth. world.js's water-depth placement logic stays as a
-// source-text grep since that file is owned by another concurrent agent.
+// surfaceReachRange/baseHeight metadata placement needs to clamp seaweed
+// height to water depth. Also checks the coastal builders' seeded draw order.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { BIOMES } from '../src/biomes.js';
+import { mulberry32 } from '../src/seed.js';
 
 globalThis.__APP_VERSION__ = 'test';
 globalThis.document = {
@@ -64,17 +64,52 @@ for (const biome of BIOMES) {
   assert.equal(biome.flora.includes('seaweed'), false, `${biome.id} should not spawn seaweed yet.`);
 }
 
-// Build a real seaweed group and inspect the actual blades instead of
-// grepping the builder's source text.
+// The next random number after each pre-batching build, first cold then warm.
+for (const [kind, strength, nextValues] of [
+  ['seaweed', 2.2, [0.9376664184965193, 0.7798923880327493, 0.3944947379641235]],
+  ['reed', 1.6, [0.5148168068844825, 0.8005605204962194, 0.02734718774445355]],
+  ['beachsucculent', 0.7, [0.2550391412805766, 0.6951455108355731, 0.11561158415861428]],
+]) {
+  withIsolatedFloraPool(() => {
+    const original = Math.random;
+    Math.random = mulberry32(0x3f2a);
+    try {
+      for (const expected of nextValues) {
+        const group = FLORA_BUILDERS[kind](coral);
+        assert.equal(Math.random(), expected, `${kind} shifted downstream seed rolls`);
+        const succulent = kind === 'beachsucculent';
+        assert.equal(group.children.length, succulent ? 2 : 1);
+        assert(group.children.every(m => m.castShadow === succulent));
+        const [mesh] = group.children;
+        if (succulent) assert(mesh.isInstancedMesh && mesh.count >= 6 && mesh.count <= 8);
+        assert(mesh.material.vertexColors);
+        const { position, color } = mesh.geometry.attributes;
+        assert.equal(color.count, position.count);
+        assert(position.array.every(Number.isFinite) && color.array.every(Number.isFinite));
+        const shader = { uniforms: {}, vertexShader: '#include <common>\n#include <begin_vertex>' };
+        mesh.material.onBeforeCompile(shader);
+        assert.equal(shader.uniforms.uWindStrength.value, strength);
+      }
+    } finally {
+      Math.random = original;
+    }
+  });
+}
+
 const seaweed = withIsolatedFloraPool(() => FLORA_BUILDERS.seaweed(coral));
-assert(seaweed.children.length >= 4, 'Seaweed should build at least four blades.');
 const blade = seaweed.children[0];
-assert.equal(blade.geometry.type, 'PlaneGeometry', 'Seaweed blades should be multi-segment planes.');
-assert.equal(
-  blade.geometry.parameters.heightSegments,
-  6,
-  'Seaweed blades should use 6 height segments for a baked curve.'
-);
+const { position } = blade.geometry.attributes;
+const verticesPerBlade = 3 * (6 + 1); // two margins and a center rib, six height segments
+const blades = position.count / verticesPerBlade;
+assert(Number.isInteger(blades) && blades >= 4 && blades <= 7);
+for (let i = 0; i < position.count; i += verticesPerBlade) {
+  const height = position.getY(i);
+  assert(height >= 0.62 && height <= seaweed.userData.baseHeight + 1e-6);
+  for (let j = 3; j < verticesPerBlade; j += 3) {
+    assert(position.getY(i + j) < position.getY(i + j - 3));
+  }
+  assert.equal(position.getY(i + verticesPerBlade - 1), 0);
+}
 assert.deepEqual(
   seaweed.userData.surfaceReachRange,
   [0.5, 0.95],

@@ -5,7 +5,7 @@ import {
   makeMushroomCapPBRMaterial,
   makeMushroomUndersideMaterial,
 } from "../pbr.js";
-import { addCapsuleNeedles, skipFloraUUIDs, pooled, applyLeafPlateWind, applyLeafPlateGradient, applyDandylionHeadWind, makeInstancedLeafBatch, shouldCastMicroFloraShadow, getDandylionFloraPalette, makeMushroomStemGeometry, makeMushroomUndersideGeometry, enableMushroomCapShadowUnderside, addGroveMushroomFamily } from "./_shared.js";
+import { addCapsuleNeedles, joinFloraParts, skipFloraUUIDs, pooled, applyLeafPlateWind, applyLeafPlateGradient, applyDandylionHeadWind, makeInstancedLeafBatch, shouldCastMicroFloraShadow, getDandylionFloraPalette, makeMushroomStemGeometry, makeMushroomUndersideGeometry, enableMushroomCapShadowUnderside, addGroveMushroomFamily } from "./_shared.js";
 
 /**
  * Builds a dandylion flora specimen: a curved wind-swayable stem, a ring of
@@ -570,94 +570,109 @@ export function fern(biome) {
     return g;
 }
 /**
- * Builds a reed flora specimen: a small cluster of tapered wind-swayable
- * cylinder blades at random heights and lean.
- * @returns {THREE.Group}
+ * @param {{accent: string}} biome
+ * @returns {THREE.Group} A fan of violet rushes with warm cattail heads.
  */
-export function reed() {
+export function reed(biome) {
     const g = new THREE.Group();
     const mat = pooled("reed.mat", () =>
-      applyWindSway(
-        new THREE.MeshStandardMaterial({ color: "#6d4f8a", flatShading: true }),
-        1.6
-      )
+      applyWindSway(new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true }), 1.6)
     );
+    const root = new THREE.Color("#443259");
+    const leaf = new THREE.Color("#bd98d8");
+    const seed = new THREE.Color(biome.accent).lerp(new THREE.Color("#f0945d"), 0.45);
+    const pollen = seed.clone().lerp(new THREE.Color("#fff4c7"), 0.6);
     const count = 5 + Math.floor(Math.random() * 4);
+    const parts = [];
+    let mesh;
     for (let i = 0; i < count; i++) {
       const h = 0.6 + Math.random() * 0.5;
-      const blade = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.015, 0.025, h, 4),
-        mat
-      );
-      blade.position.set(
-        (Math.random() - 0.5) * 0.18,
-        h / 2,
-        (Math.random() - 0.5) * 0.18
-      );
-      blade.rotation.z = (Math.random() - 0.5) * 0.3;
-      g.add(blade);
+      const head = i % 3 === 0;
+      const profile = head
+        ? [[0.021, 0], [0.013, 0.78], [0.045, 0.81], [0.043, 0.96], [0, 1]]
+        : [[0.024, 0], [0.037, 0.56], [0, 1]];
+      const geo = new THREE.LatheGeometry(profile.map(([r, t]) => new THREE.Vector2(r, t)), head ? 5 : 3);
+      if (i === 0) mesh = new THREE.Mesh(geo, mat);
+      else skipFloraUUIDs(1);
+      const x = (Math.random() - 0.5) * 0.18;
+      const z = (Math.random() - 0.5) * 0.18;
+      const lean = (Math.random() - 0.5) * 0.3;
+      const angle = i * Math.PI * 2 / count;
+      const p = geo.attributes.position;
+      const colors = new THREE.BufferAttribute(new Float32Array(p.count * 3), 3);
+      const color = new THREE.Color();
+      for (let j = 0; j < p.count; j++) {
+        const t = p.getY(j);
+        const spread = (head ? 0.10 : 0.24) * t * t;
+        p.setXYZ(j, p.getX(j) + x + t * lean + spread * Math.cos(angle),
+          t * (head ? 0.36 + 0.7 * h : 0.83 * h), p.getZ(j) + z + spread * Math.sin(angle));
+        if (head && t > 0.8) color.lerpColors(seed, pollen, (t - 0.81) / 0.19);
+        else color.lerpColors(root, leaf, t);
+        colors.setXYZ(j, color.r, color.g, color.b);
+      }
+      geo.deleteAttribute("uv");
+      geo.setAttribute("color", colors);
+      parts.push(geo);
     }
+    mesh.geometry = joinFloraParts(parts);
+    mesh.geometry.computeVertexNormals();
+    g.add(mesh);
     return g;
 }
+
 /**
- * Builds a seaweed flora specimen: a cluster of bowed plane-geometry blades
- * (alternating two accent-derived colors) swaying with an exaggerated wind
- * strength suited to underwater sway.
- * @param {object} biome
- * @returns {THREE.Group} tagged `userData.surfaceReachRange` (`[min, max]` fraction of `baseHeight` a blade tip may reach toward the water surface) and `userData.baseHeight` (nominal untapered blade height, local units).
+ * @param {{accent: string, underside: string}} biome
+ * @returns {THREE.Group} Folded ribbons scaled together by water depth.
  */
 export function seaweed(biome) {
     const g = new THREE.Group();
     const SEAWEED_BASE_HEIGHT = 0.8;
     const SEAWEED_SEGMENTS = 6;
     const base = new THREE.Color(biome.underside || "#3aa8b8");
-    const matA = pooled("seaweed.mat.a", () =>
-      applyWindSway(
-        new THREE.MeshStandardMaterial({
-          color: base.clone().offsetHSL(0.08, 0.1, -0.08),
-          side: THREE.DoubleSide,
-          flatShading: true,
-          roughness: 0.75,
-        }),
-        2.2
-      )
-    );
-    const matB = pooled("seaweed.mat.b", () =>
-      applyWindSway(
-        new THREE.MeshStandardMaterial({
-          color: new THREE.Color(biome.accent).offsetHSL(-0.08, -0.15, -0.02),
-          side: THREE.DoubleSide,
-          flatShading: true,
-          roughness: 0.75,
-        }),
-        2.2
-      )
-    );
+    const tips = [
+      new THREE.Color(biome.accent).lerp(new THREE.Color("#ffcf9c"), 0.34),
+      base.clone().lerp(new THREE.Color("#8efac9"), 0.70),
+    ];
+    const mat = pooled("seaweed.mat", () => {
+      // The former alternating blade materials consumed two UUIDs on a cold pool.
+      skipFloraUUIDs(1);
+      return applyWindSway(new THREE.MeshStandardMaterial({
+        vertexColors: true, side: THREE.DoubleSide, flatShading: true, roughness: 0.75,
+      }), 2.2);
+    });
     const count = 4 + Math.floor(Math.random() * 4);
+    const parts = [];
+    let mesh;
     for (let i = 0; i < count; i++) {
       const h = SEAWEED_BASE_HEIGHT * (0.78 + Math.random() * 0.22);
       const w = 0.055 + Math.random() * 0.035;
-      const geo = new THREE.PlaneGeometry(w, h, 1, SEAWEED_SEGMENTS);
-      const position = geo.attributes.position;
+      const geo = new THREE.PlaneGeometry(w, h, 2, SEAWEED_SEGMENTS);
       const bow = (Math.random() - 0.5) * 2;
-      for (let i = 0; i < position.count; i++) {
-        const y = position.getY(i) + h / 2;
-        const t = y / h;
-        const x = position.getX(i);
-        const z = position.getZ(i);
-        position.setX(i, x + bow * 0.025 * Math.sin(t * Math.PI * 1.5));
-        position.setZ(i, z + bow * 0.018 * Math.sin(t * Math.PI * 2.0 + 0.6));
-      }
-      position.needsUpdate = true;
-      geo.translate(0, h / 2, 0);
-      geo.computeVertexNormals();
-      const blade = new THREE.Mesh(geo, i % 2 ? matA : matB);
+      if (i === 0) mesh = new THREE.Mesh(geo, mat);
+      else skipFloraUUIDs(1);
       const a = (i / count) * Math.PI * 2 + Math.random() * 0.5;
-      blade.position.set(Math.cos(a) * 0.08, 0, Math.sin(a) * 0.08);
-      blade.rotation.y = a + Math.PI / 2;
-      blade.rotation.z = (Math.random() - 0.5) * 0.45;
-      g.add(blade);
+      const lean = (Math.random() - 0.5) * 0.45;
+      const p = geo.attributes.position;
+      const colors = new THREE.BufferAttribute(new Float32Array(p.count * 3), 3);
+      const color = new THREE.Color();
+      for (let j = 0; j < p.count; j++) {
+        const t = geo.attributes.uv.getY(j);
+        const side = j % 3 - 1;
+        const width = w * (0.08 + 0.75 * Math.sin(Math.PI * t ** 1.4));
+        const wave = Math.sin(t * Math.PI * 2 + a);
+        const x = side * width + bow * 0.06 * wave * t;
+        const z = 0.08 + (0.14 + lean) * t * t + width * (side ? 0.32 * side * wave : 0.36);
+        p.setXYZ(j, x * Math.sin(a) + z * Math.cos(a), t * h, z * Math.sin(a) - x * Math.cos(a));
+        color.lerpColors(base, tips[i % 2], t * t).multiplyScalar((side ? 0.54 : 0.78) + 0.46 * t);
+        colors.setXYZ(j, color.r, color.g, color.b);
+      }
+      geo.deleteAttribute("uv");
+      geo.setAttribute("color", colors);
+      parts.push(geo);
     }
+    mesh.geometry = joinFloraParts(parts);
+    mesh.geometry.computeVertexNormals();
+    g.add(mesh);
     g.userData.surfaceReachRange = [0.5, 0.95];
     g.userData.baseHeight = SEAWEED_BASE_HEIGHT;
     return g;
@@ -697,9 +712,7 @@ export function grass(biome) {
     return g;
 }
 /**
- * Builds a beach-succulent flora specimen: a ring of squashed jittered
- * icosahedron "leaf" blobs (wind-swayable) around a central bud, colored from
- * the biome's underside/fog and accent colors.
+ * Builds a cupped rosette with coral-tipped leaves and a central bud.
  * @param {object} biome
  * @returns {THREE.Group}
  */
@@ -708,7 +721,7 @@ export function beachsucculent(biome) {
     const leafMat = pooled("beachsucculent.leaf.mat", () =>
       applyWindSway(
         new THREE.MeshStandardMaterial({
-          color: new THREE.Color(biome.underside || biome.fog).lerp(new THREE.Color("#d7fff3"), 0.35),
+          vertexColors: true,
           flatShading: true,
           roughness: 0.8,
         }),
@@ -724,22 +737,38 @@ export function beachsucculent(biome) {
     );
     const leafGeo = pooled("beachsucculent.leaf.geo", () => {
       const geo = jitterGeo(new THREE.IcosahedronGeometry(0.11, 0), 0.025);
-      geo.scale(0.65, 0.28, 1.35);
-      return geo;
+      const base = new THREE.Color(biome.underside || biome.fog);
+      const mint = base.clone().lerp(new THREE.Color("#d7fff3"), 0.55);
+      const blush = new THREE.Color(biome.accent);
+      const p = geo.attributes.position;
+      const colors = new THREE.BufferAttribute(new Float32Array(p.count * 3), 3);
+      const color = new THREE.Color();
+      for (let i = 0; i < p.count; i++) {
+        const t = p.getZ(i) / 0.22 + 0.5;
+        p.setXYZ(i, p.getX(i) * (0.57 + 0.38 * t), p.getY(i) * 0.40 + 0.06 * t * t, p.getZ(i) * 1.46);
+        color.lerpColors(base, mint, t).lerp(blush, Math.max(0, (t - 0.70) * 2.7));
+        colors.setXYZ(i, color.r, color.g, color.b);
+      }
+      geo.computeVertexNormals();
+      return geo.setAttribute("color", colors);
     });
     const leaves = 6 + Math.floor(Math.random() * 3);
+    const matrix = new THREE.Matrix4();
+    let rosette;
     for (let i = 0; i < leaves; i++) {
       const a = (i / leaves) * Math.PI * 2 + Math.random() * 0.25;
-      const leaf = new THREE.Mesh(leafGeo, leafMat);
-      leaf.position.set(Math.cos(a) * 0.11, 0.08, Math.sin(a) * 0.11);
-      leaf.rotation.y = a;
-      leaf.rotation.z = 0.55 + Math.random() * 0.25;
-      leaf.castShadow = true;
-      g.add(leaf);
+      if (i === 0) rosette = new THREE.InstancedMesh(leafGeo, leafMat, leaves);
+      else skipFloraUUIDs(1);
+      const tilt = 0.16 + Math.random() * 0.25;
+      matrix.makeRotationFromEuler(new THREE.Euler(-tilt, Math.PI / 2 - a, 0, "YXZ"));
+      matrix.setPosition(Math.cos(a) * 0.12, 0.063, Math.sin(a) * 0.12);
+      rosette.setMatrixAt(i, matrix);
     }
+    rosette.castShadow = true;
+    g.add(rosette);
     const bud = new THREE.Mesh(jitterGeo(new THREE.IcosahedronGeometry(0.09, 0), 0.02), budMat);
-    bud.position.y = 0.18;
-    bud.scale.set(1.1, 0.75, 1.1);
+    bud.position.y = 0.135;
+    bud.scale.set(1.1, 1.14, 1.1);
     bud.castShadow = true;
     g.add(bud);
     return g;

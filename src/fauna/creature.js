@@ -92,6 +92,48 @@ export function creaturePoolResources() {
   return new Set(_activeCreaturePool.values());
 }
 
+// The 12 welded vertices become a scalloped YZ outline and two cheek
+// centres. An icosahedron's rear edge would bridge the gap between tips.
+const TAIL_PROFILE = [
+  [0, 0.12], [0.09, -0.08], [0.22, -0.25], [0.2, -0.36], [0.12, -0.38],
+  [0, -0.24], [-0.12, -0.38], [-0.2, -0.36], [-0.22, -0.25], [-0.09, -0.08],
+];
+
+/**
+ * @param {THREE.BufferGeometry} geo
+ * @param {THREE.Color} base
+ * @param {number} side - zero for the tail, otherwise the fin's outward sign.
+ */
+function shapeFin(geo, base, side) {
+  const p = geo.attributes.position;
+  const colors = new THREE.BufferAttribute(new Float32Array(p.count * 3), 3);
+  const cream = new THREE.Color(0xffedbd);
+  const tint = new THREE.Color();
+  if (!side) {
+    const indices = [];
+    for (let i = 0; i < TAIL_PROFILE.length; i++) {
+      const next = (i + 1) % TAIL_PROFILE.length;
+      indices.push(10, next, i, 11, i, next);
+      const [y, z] = TAIL_PROFILE[i];
+      p.setXYZ(i, p.getX(i) * 0.05, y + 0.06 * p.getY(i), z + 0.06 * p.getZ(i));
+    }
+    p.setXYZ(10, 0.042, 0, -0.13);
+    p.setXYZ(11, -0.042, 0, -0.13);
+    geo.setIndex(indices);
+  }
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const reach = THREE.MathUtils.clamp(side ? 0.5 + side * x / 0.29 : -z / 0.38, 0, 1);
+    if (side) {
+      p.setXYZ(i, x * 1.75, y * 0.16, z * (0.55 + reach * 0.64) - 0.16 * reach);
+    }
+    tint.copy(base).lerp(cream, 0.62 * reach * reach);
+    colors.setXYZ(i, tint.r, tint.g, tint.b);
+  }
+  geo.setAttribute("color", colors);
+  geo.computeVertexNormals();
+}
+
 /**
  * Build one creature: body/belly/eyes/antennae, walker legs+feet or flier
  * wings (or fish fins, or bumblebee legs+stinger), optional fur shells, and
@@ -278,7 +320,7 @@ export function makeCreature(biome, opts = {}) {
 
   // belly highlight
   const belly = new THREE.Mesh(
-    new THREE.SphereGeometry(0.28, 10, 8),
+    new THREE.SphereGeometry(0.28, 10, isFish ? 6 : 8),
     new THREE.MeshStandardMaterial({
       name: flies ? "flier.belly.mat.smooth" : "walker.belly.mat.smooth",
       color: bodyCol.clone().offsetHSL(0, -0.2, 0.18),
@@ -288,6 +330,10 @@ export function makeCreature(biome, opts = {}) {
   const chestZ = bodyBaseZ * (0.42 + (wantsFur ? 0.06 : 0));
   belly.position.set(0, -0.12, isBumblebee ? 0.05 : chestZ - 0.265);
   belly.scale.set(0.85, 0.55, 1);
+  if (isFish) {
+    belly.position.set(0, -0.17, 0.12);
+    belly.scale.set(1, 0.6, 1.5);
+  }
   belly.userData.baseScale = belly.scale.clone();
   group.add(belly);
 
@@ -306,7 +352,7 @@ export function makeCreature(biome, opts = {}) {
       }))
     : pooled("pupil.mat", makePupilMaterial);
   const eyeGeo = pooled("eye.geo", () => new THREE.SphereGeometry(0.11, 10, 8));
-  const pupilGeo = pooled("pupil.geo", () => new THREE.SphereGeometry(0.05, 8, 8));
+  const pupilGeo = pooled("pupil.geo", () => new THREE.SphereGeometry(0.05, 8, 6));
   const eyeParts = [];
   for (const sign of [-1, 1]) {
     const eye = new THREE.Mesh(eyeGeo, eyeMat);
@@ -358,7 +404,7 @@ export function makeCreature(biome, opts = {}) {
   if (flies) {
     if (isFish) {
       const finMat = new THREE.MeshStandardMaterial({
-        color: bodyCol.clone().offsetHSL(0, -0.05, 0.14),
+        vertexColors: true,
         flatShading: true,
         roughness: 0.5,
         side: THREE.DoubleSide,
@@ -373,7 +419,7 @@ export function makeCreature(biome, opts = {}) {
           new THREE.IcosahedronGeometry(0.16, 0),
           0.035
         );
-        finGeo.scale(1.75, 0.12, 0.85);
+        shapeFin(finGeo, bodyCol, side);
         const fin = new THREE.Mesh(finGeo, finMat);
         fin.position.set(side * 0.2, -0.02, -0.02);
         fin.castShadow = true;
@@ -381,7 +427,7 @@ export function makeCreature(biome, opts = {}) {
         wings.push(pivot);
       }
       const tailGeo = jitterGeo(new THREE.IcosahedronGeometry(0.18, 0), 0.04);
-      tailGeo.scale(0.38, 1.35, 1.6);
+      shapeFin(tailGeo, bodyCol, 0);
       tailFin = new THREE.Mesh(tailGeo, finMat);
       tailFin.position.set(0, 0.02, -0.58);
       tailFin.castShadow = true;
@@ -399,19 +445,20 @@ export function makeCreature(biome, opts = {}) {
           roughness: 0.65,
           flatShading: true,
         });
-        lureStalk = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.012, 0.018, 0.52, 6),
-          stalkMat
+        const arch = new THREE.QuadraticBezierCurve3(
+          new THREE.Vector3(0, -0.2, -0.1),
+          new THREE.Vector3(0, 0.48, 0.06),
+          new THREE.Vector3(0, 0.09, 0.43)
         );
+        lureStalk = new THREE.Mesh(new THREE.TubeGeometry(arch, 6, 0.015, 5), stalkMat);
         lureStalk.position.set(0, 0.38, 0.2);
-        lureStalk.rotation.x = -0.72;
         group.add(lureStalk);
 
         lureOrb = new THREE.Mesh(
-          new THREE.SphereGeometry(0.07, 10, 8),
+          new THREE.SphereGeometry(0.07, 8, 6),
           lureMat
         );
-        lureOrb.position.set(0, 0.27, 0);
+        lureOrb.position.copy(arch.v2);
         lureOrb.layers.enable(BLOOM_LAYER);
         lureStalk.add(lureOrb);
       }

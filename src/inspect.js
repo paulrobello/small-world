@@ -426,7 +426,7 @@ function _findCategoryIdx(id) {
 //   ?inspect=1                    — enter inspect mode (required)
 //   &category=<name>              — creature | flora (default: creature)
 //   &biome=<id>                   — biome id from BIOMES (default: first entry)
-//   &variant=<name>               — walker | flier | sleeper | burrower | caterpillar | snail
+//   &variant=<name>               — name from CREATURE_VARIANTS or INSPECT_FLORA_KINDS, or a scenery variant
 //   &seed=<hex|int>               — specimen seed (default: derived from biome+variant)
 //   &view=<name>                  — default | top | left | right | front | back | up
 //   &camera=<x,y,z>&target=<x,y,z> — exact initial camera pose; overrides view when both are valid
