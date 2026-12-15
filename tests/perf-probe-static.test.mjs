@@ -31,9 +31,11 @@ globalThis.__APP_VERSION__ = 'test';
 // beginPerfFrame/measurePerfPhase/endPerfFrame, and publishes a report with a
 // shadow-caster/LOD breakdown on window.__swPerf.
 {
-  globalThis.window = { location: { search: '?perf=1&perfFrames=3&perfSettle=0' } };
-  globalThis.requestAnimationFrame = (cb) => setTimeout(() => cb(Date.now()), 1);
-  globalThis.performance = { now: () => Date.now() };
+  globalThis.window = { location: { search: '?perf=1&perfFrames=3&perfSettle=60' } };
+  const callbacks = [];
+  let now = 0;
+  globalThis.requestAnimationFrame = (cb) => callbacks.push(cb);
+  globalThis.performance = { now: () => now };
 
   const { startPerfProbe, beginPerfFrame, measurePerfPhase, endPerfFrame } =
     await import(`../src/perfProbe.js?enabled=${Date.now()}`);
@@ -60,18 +62,16 @@ globalThis.__APP_VERSION__ = 'test';
 
   startPerfProbe({ state, scene, renderer });
 
-  let running = true;
-  function frameLoop() {
-    if (!running) return;
+  // Complete the 60 settling frames and 3 sampled intervals independently
+  // of host timer latency. A new callback belongs to the next frame.
+  for (let frame = 0; frame < 70 && window.__swPerf.running; frame++) {
+    now += 16;
+    for (const cb of callbacks.splice(0)) cb(now);
     beginPerfFrame();
     measurePerfPhase('render', () => {});
     endPerfFrame();
-    requestAnimationFrame(frameLoop);
+    await new Promise(resolve => setImmediate(resolve));
   }
-  requestAnimationFrame(frameLoop);
-
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  running = false;
 
   const report = globalThis.window.__swPerf?.report;
   assert.ok(report, 'a perf report should be published on window.__swPerf once sampling completes');
