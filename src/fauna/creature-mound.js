@@ -1,15 +1,55 @@
 import * as THREE from "three";
 import { state } from "../state.js";
-import { jitterGeo } from "../util.js";
 import { nearestCenter } from "../terrain.js";
 import { makeDirtPuff } from "../environment.js";
 import { WATER_AVOID_Y, sampleTerrainNormal } from "./shared.js";
 
 // ── burrower dirt mound ──
-// A small flattened sphere placed where the creature went underground.
-// Created on demand, reused across burrow cycles, removed when creature
-// is disposed.
-const MOUND_GEO = jitterGeo(new THREE.IcosahedronGeometry(0.22, 1), 0.04);
+/** @returns {THREE.BufferGeometry} Shared open soil cap with its edges buried. */
+function makeMoundGeometry() {
+  const positions = [0, 0.175, 0];
+  const colors = [0.09, 0.055, 0.04];
+  const indices = [];
+  const lobes = [1, 0.87, 1.04, 0.94, 1.08, 0.89, 1, 0.91, 1.05];
+  for (let i = 0; i < lobes.length; i++) {
+    const angle = -2 * Math.PI * i / lobes.length;
+    const bulge = lobes[i];
+    const x = Math.cos(angle) * bulge, z = Math.sin(angle) * bulge;
+    // Each spoke runs from the shadowed hollow over the crest into the ground.
+    positions.push(
+      x * 0.057 - 0.012, 0.21, z * 0.05,
+      x * 0.113, 0.345 * bulge, z * 0.11,
+      x * 0.235, -0.025, z * 0.22,
+    );
+    colors.push(0.22, 0.15, 0.11, 1.18 * bulge, bulge, 0.78 * bulge, 0.42, 0.3, 0.24);
+    const a = 1 + 3 * i, b = 1 + 3 * ((i + 1) % lobes.length);
+    indices.push(0, a, b);
+    for (let j = 0; j < 2; j++) {
+      const inner = a + j, next = b + j;
+      indices.push(inner, inner + 1, next, next, inner + 1, next + 1);
+    }
+  }
+
+  for (const [x, z, radius, height] of [[0.17, 0.097, 0.049, 0.245], [0.103, 0.18, 0.034, 0.195]]) {
+    const tip = positions.length / 3;
+    positions.push(x, height, z);
+    colors.push(1.4, 1.16, 0.9);
+    for (let i = 0; i < 5; i++) {
+      const angle = -2 * Math.PI * i / 5;
+      positions.push(x + radius * Math.cos(angle), 0.035, z + radius * Math.sin(angle));
+      colors.push(0.57, 0.38, 0.3);
+      indices.push(tip, tip + 1 + i, tip + 1 + (i + 1) % 5);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const MOUND_GEO = makeMoundGeometry();
 const MOUND_SCALE_Y = 0.35;
 const MOUND_SCALE_XZ = 2.0;
 const MOUND_SINK_SPEED = 1.25; // rate per second (~0.8s duration)
@@ -25,6 +65,8 @@ function ensureMoundMesh(c) {
   if (!c.moundMesh) {
     const mat = new THREE.MeshStandardMaterial({
       color: c.dirtColor.clone().offsetHSL(0.03, 0.1, 0.12),
+      vertexColors: true,
+      shadowSide: THREE.FrontSide,
       flatShading: true,
       roughness: 0.95,
     });
@@ -34,7 +76,6 @@ function ensureMoundMesh(c) {
   }
 }
 
-// Position and orient a mound at (x, z) aligned to terrain normal.
 const _UP = new THREE.Vector3(0, 1, 0);
 /**
  * Ensure the mound mesh exists, then position and orient it at world (x, z),
@@ -43,13 +84,21 @@ const _UP = new THREE.Vector3(0, 1, 0);
  * @param {number} x - world-space X.
  * @param {number} z - world-space Z.
  * @param {(x: number, z: number) => number} heightFn - world-space terrain height sampler.
+ * @param {number} scaleY - initial vertical scale.
  */
-function placeMoundAt(c, x, z, heightFn) {
+function placeMoundAt(c, x, z, heightFn, scaleY) {
   ensureMoundMesh(c);
+  c.moundMesh.scale.set(MOUND_SCALE_XZ, scaleY, MOUND_SCALE_XZ);
   const y = heightFn(x, z);
   const normal = sampleTerrainNormal(x, z, heightFn);
   c.moundMesh.quaternion.setFromUnitVectors(_UP, normal);
   c.moundMesh.position.set(x, y - 0.02, z);
+  c.moundEmergeNormal = { x: normal.x, y: normal.y, z: normal.z };
+  c.moundEmergeDist = 0.8 + 0.4 * c.scale;
+  c.moundEmergeX = x;
+  c.moundEmergeZ = z;
+  c.moundMesh.visible = true;
+  state.world.add(c.moundMesh);
 }
 
 /**
@@ -62,18 +111,8 @@ function placeMoundAt(c, x, z, heightFn) {
 export function showMound(c, heightFn) {
   c.moundSinkT = -1;
   c.moundRiseT = -1;
-  ensureMoundMesh(c);
-  c.moundMesh.scale.set(MOUND_SCALE_XZ, MOUND_SCALE_Y, MOUND_SCALE_XZ);
   const pos = c.group.position;
-  placeMoundAt(c, pos.x, pos.z, heightFn);
-  // Store terrain normal for creature sink animation
-  const normal = sampleTerrainNormal(pos.x, pos.z, heightFn);
-  c.moundEmergeNormal = { x: normal.x, y: normal.y, z: normal.z };
-  c.moundEmergeDist = 0.8 + 0.4 * c.scale;
-  c.moundEmergeX = pos.x;
-  c.moundEmergeZ = pos.z;
-  c.moundMesh.visible = true;
-  state.world.add(c.moundMesh);
+  placeMoundAt(c, pos.x, pos.z, heightFn, MOUND_SCALE_Y);
 }
 
 /**
@@ -88,17 +127,7 @@ export function showMound(c, heightFn) {
  */
 export function showMoundRising(c, x, z, heightFn) {
   c.moundSinkT = -1;
-  ensureMoundMesh(c);
-  c.moundMesh.scale.set(MOUND_SCALE_XZ, 0, MOUND_SCALE_XZ);
-  placeMoundAt(c, x, z, heightFn);
-  // Store terrain normal and sink distance for creature emerge animation
-  const normal = sampleTerrainNormal(x, z, heightFn);
-  c.moundEmergeNormal = { x: normal.x, y: normal.y, z: normal.z };
-  c.moundEmergeDist = 0.8 + 0.4 * c.scale;
-  c.moundEmergeX = x;
-  c.moundEmergeZ = z;
-  c.moundMesh.visible = true;
-  state.world.add(c.moundMesh);
+  placeMoundAt(c, x, z, heightFn, 0);
   c.moundRiseT = 0;
 }
 

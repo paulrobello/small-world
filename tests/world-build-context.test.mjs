@@ -49,7 +49,21 @@ const context = worldMod.createWorldBuildContext({
   writeSeed() {},
 });
 
+const sharedMound = new THREE.BufferGeometry();
+let geometryDisposals = 0;
+sharedMound.addEventListener('dispose', () => geometryDisposals++);
+const materialDisposals = [0, 0];
+const burrowers = materialDisposals.map((_, i) => {
+  const moundMesh = new THREE.Mesh(sharedMound, new THREE.MeshStandardMaterial());
+  moundMesh.material.addEventListener('dispose', () => materialDisposals[i]++);
+  return { moundMesh };
+});
+freshState.world.add(burrowers[0].moundMesh);
+freshState.creatures.push(...burrowers);
 await worldMod.generateWorld(0x3f2a, context);
+assert.equal(geometryDisposals, 0, 'The shared mound geometry survives regeneration.');
+assert.deepEqual(materialDisposals, [1, 1], 'Release attached and detached mound materials once.');
+assert.ok(burrowers.every(c => c.moundMesh === null));
 
 // Protected invariant: generateWorld binds state/scene/follow-release
 // entirely through the passed context and never falls back to the global

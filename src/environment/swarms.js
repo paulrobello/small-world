@@ -2,6 +2,40 @@ import * as THREE from "three";
 import { lowfxScale as _lowfxScale } from "./_shared.js";
 import { replaceOrWarn } from "../util.js";
 
+/**
+ * All specks start at the same point. Store that origin on the object so
+ * the only vertex buffer holds immutable launch velocities.
+ * @param {Float32Array} velocities
+ * @param {THREE.PointsMaterial} material
+ * @param {number} radius - maximum travel from the origin, including lift.
+ * @returns {THREE.Points}
+ */
+function makeBurst(velocities, material, radius) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(velocities, 3));
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), radius + material.size);
+  const motion = new THREE.Vector3();
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uBurstMotion = { value: motion };
+    shader.vertexShader = "uniform vec3 uBurstMotion;\n" +
+      replaceOrWarn(shader.vertexShader, "#include <begin_vertex>", `
+        vec3 transformed = position * uBurstMotion.xyx;
+        transformed.y = max(0.0, transformed.y - uBurstMotion.z);
+      `, "burst trajectory");
+    shader.vertexShader = replaceOrWarn(shader.vertexShader, "gl_PointSize = size;", `
+      gl_PointSize = size * (0.9 + 0.4 * fract(position.y * 7.0));
+    `, "burst grain size");
+    shader.fragmentShader = replaceOrWarn(shader.fragmentShader, "#include <map_particle_fragment>", `
+      vec2 p = gl_PointCoord - 0.5;
+      diffuseColor.a *= 1.0 - smoothstep(0.035, 0.25, dot(p, p));
+      diffuseColor.rgb *= 1.0 - 0.45 * p.y;
+    `, "rounded burst grains");
+  };
+  const points = new THREE.Points(geometry, material);
+  points.userData = { velocities, age: 0, motion, size: material.size };
+  return points;
+}
+
 // ─── dirt puffs (burrower emerge/sink bursts) ───
 //
 // Each puff is a small Points cloud of brown specks that fly outward,
@@ -18,25 +52,17 @@ const PUFF_LIFE = 1.7; // seconds
  * @param {number} y - world-space spawn Y (ground height).
  * @param {number} z - world-space spawn Z.
  * @param {THREE.ColorRepresentation} baseColor - tint, offset toward a dirtier hue for the specks.
- * @returns {THREE.Points} the puff, with `userData = { velocities, age }`.
+ * @returns {THREE.Points} the puff.
  */
 export function makeDirtPuff(x, y, z, baseColor) {
-  const positions = new Float32Array(PUFF_PARTICLES * 3);
   const velocities = new Float32Array(PUFF_PARTICLES * 3);
   for (let i = 0; i < PUFF_PARTICLES; i++) {
-    positions[i * 3 + 0] = x;
-    positions[i * 3 + 1] = y + 0.05;
-    positions[i * 3 + 2] = z;
     const ang = Math.random() * Math.PI * 2;
     const sp = 1.2 + Math.random() * 1.4;
     velocities[i * 3 + 0] = Math.cos(ang) * sp;
     velocities[i * 3 + 1] = 1.6 + Math.random() * 1.2;
     velocities[i * 3 + 2] = Math.sin(ang) * sp;
   }
-  const geo = new THREE.BufferGeometry();
-  const posAttr = new THREE.BufferAttribute(positions, 3);
-  posAttr.setUsage(THREE.DynamicDrawUsage);
-  geo.setAttribute("position", posAttr);
   const mat = new THREE.PointsMaterial({
     color: new THREE.Color(baseColor).offsetHSL(0.04, 0.15, 0.12),
     size: 0.18,
@@ -45,8 +71,9 @@ export function makeDirtPuff(x, y, z, baseColor) {
     depthWrite: false,
     sizeAttenuation: true,
   });
-  const points = new THREE.Points(geo, mat);
-  points.userData = { velocities, age: 0 };
+  // Max horizontal travel is 2.6 / 3.7, peak lift is 2.8² / (2 × 6.5).
+  const points = makeBurst(velocities, mat, 1);
+  points.position.set(x, y + 0.05, z);
   return points;
 }
 
@@ -62,25 +89,18 @@ export function stepDirtPuffs(puffs, dt) {
     const puff = puffs[p];
     const d = puff.userData;
     d.age += dt;
-    const pos = puff.geometry.attributes.position.array;
-    const v = d.velocities;
-    for (let i = 0; i < PUFF_PARTICLES; i++) {
-      const ix = i * 3;
-      pos[ix + 0] += v[ix + 0] * dt;
-      pos[ix + 1] += v[ix + 1] * dt;
-      pos[ix + 2] += v[ix + 2] * dt;
-      v[ix + 1] -= 6.5 * dt; // gravity
-      v[ix + 0] *= 0.94;
-      v[ix + 2] *= 0.94;
-    }
-    puff.geometry.attributes.position.needsUpdate = true;
-    puff.material.opacity = Math.max(0, 0.9 * (1 - d.age / PUFF_LIFE));
     if (d.age >= PUFF_LIFE) {
       if (puff.parent) puff.parent.remove(puff);
       puff.geometry.dispose();
       puff.material.dispose();
       puffs.splice(p, 1);
+      continue;
     }
+    // Continuous drag equivalent to the original 0.94 damping at 60 Hz.
+    const t = d.age;
+    d.motion.set((1 - Math.exp(-3.7 * t)) / 3.7, t, 3.25 * t * t);
+    puff.material.size = d.size * (1 - 0.75 * t / PUFF_LIFE);
+    puff.material.opacity = 0.85 * (1 - t / PUFF_LIFE);
   }
 }
 
@@ -101,28 +121,20 @@ const KICK_LIFE = 0.5;
  * @param {number} [opts.size=0.08] - point size.
  * @param {number} [opts.opacity=0.7] - starting opacity.
  * @param {number} [opts.life=0.5] - seconds until fully faded and removed.
- * @param {boolean} [opts.poof=false] - caller-side flag (not consumed here) marking this as a "poof" style kick.
- * @returns {THREE.Points} the kick, with `userData = { velocities, age, count, life, opacity, poof }`.
+ * @param {boolean} [opts.poof=false] - wider spray on landing.
+ * @returns {THREE.Points} the kick.
  */
 export function makeDustKick(x, y, z, baseColor, opts = {}) {
   const count = opts.count ?? KICK_PARTICLES;
-  const positions = new Float32Array(count * 3);
   const velocities = new Float32Array(count * 3);
   const velocityScale = opts.velocityScale ?? 1;
   for (let i = 0; i < count; i++) {
-    positions[i * 3 + 0] = x;
-    positions[i * 3 + 1] = y + 0.02;
-    positions[i * 3 + 2] = z;
     const ang = Math.random() * Math.PI * 2;
     const sp = (0.4 + Math.random() * 0.5) * velocityScale;
     velocities[i * 3 + 0] = Math.cos(ang) * sp;
     velocities[i * 3 + 1] = (0.5 + Math.random() * 0.4) * velocityScale;
     velocities[i * 3 + 2] = Math.sin(ang) * sp;
   }
-  const geo = new THREE.BufferGeometry();
-  const posAttr = new THREE.BufferAttribute(positions, 3);
-  posAttr.setUsage(THREE.DynamicDrawUsage);
-  geo.setAttribute("position", posAttr);
   const mat = new THREE.PointsMaterial({
     color: new THREE.Color(baseColor).offsetHSL(0, -0.1, 0.12),
     size: opts.size ?? 0.08,
@@ -131,15 +143,14 @@ export function makeDustKick(x, y, z, baseColor, opts = {}) {
     depthWrite: false,
     sizeAttenuation: true,
   });
-  const points = new THREE.Points(geo, mat);
-  points.userData = {
-    velocities,
-    age: 0,
+  const points = makeBurst(velocities, mat, 1.2 * Math.abs(velocityScale));
+  points.position.set(x, y + 0.02, z);
+  Object.assign(points.userData, {
     count,
     life: opts.life ?? KICK_LIFE,
     opacity: opts.opacity ?? 0.7,
     poof: opts.poof ?? false,
-  };
+  });
   return points;
 }
 
@@ -155,28 +166,18 @@ export function stepDustKicks(kicks, dt) {
     const kick = kicks[p];
     const d = kick.userData;
     d.age += dt;
-    const pos = kick.geometry.attributes.position.array;
-    const v = d.velocities;
-    const count = d.count ?? KICK_PARTICLES;
-    for (let i = 0; i < count; i++) {
-      const ix = i * 3;
-      pos[ix + 0] += v[ix + 0] * dt;
-      pos[ix + 1] += v[ix + 1] * dt;
-      pos[ix + 2] += v[ix + 2] * dt;
-      v[ix + 1] -= 3.5 * dt;
-      v[ix + 0] *= 0.9;
-      v[ix + 2] *= 0.9;
-    }
-    kick.geometry.attributes.position.needsUpdate = true;
-    const life = d.life ?? KICK_LIFE;
-    const opacity = d.opacity ?? 0.7;
-    kick.material.opacity = Math.max(0, opacity * (1 - d.age / life));
-    if (d.age >= life) {
+    if (d.age >= d.life) {
       if (kick.parent) kick.parent.remove(kick);
       kick.geometry.dispose();
       kick.material.dispose();
       kicks.splice(p, 1);
+      continue;
     }
+    const phase = d.age / d.life;
+    const spread = phase * (2 - phase);
+    d.motion.set(spread * (d.poof ? 1.2 : 1), 1.4 * phase * (1 - phase), 0);
+    kick.material.size = d.size * (1 + 1.2 * spread);
+    kick.material.opacity = d.opacity * (1 - phase);
   }
 }
 

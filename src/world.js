@@ -340,7 +340,15 @@ export async function generateWorld(seed, context = createWorldBuildContext(), o
   const pickWorldGroundPoint = (maxRadiusFrac = 0.88, opts = {}) =>
     pickGroundPoint(maxRadiusFrac, { ...opts, layout: worldState.currentLayout });
 
-  // clear
+  // Mounds share geometry across worlds. Detach active ones before traversal
+  // and release each creature's material even when its mound is hidden.
+  for (const c of worldState.creatures) {
+    if (c.moundMesh) {
+      c.moundMesh.parent?.remove(c.moundMesh);
+      c.moundMesh.material.dispose();
+      c.moundMesh = null;
+    }
+  }
   disposeGroup(worldState.world);
   // Dispose previous reflection's WebGL render target + clear its cloned
   // scene — disposeGroup only walks worldState.world, and the reflection lives on
@@ -354,17 +362,6 @@ export async function generateWorld(seed, context = createWorldBuildContext(), o
   worldState.world = new THREE.Group();
   worldState.world.scale.setScalar(worldState.userSettings.worldScale ?? 1);
   worldScene.add(worldState.world);
-  // Burrower mounds are added/removed from the world group dynamically; a
-  // mound that's hidden at regen time isn't parented anywhere, so disposeGroup
-  // can't reach its per-creature material — dispose it explicitly. The mound
-  // geometry is a shared module-scope constant and must not be disposed.
-  for (const c of worldState.creatures) {
-    if (c.moundMesh) {
-      c.moundMesh.parent?.remove(c.moundMesh);
-      c.moundMesh.material.dispose();
-      c.moundMesh = null;
-    }
-  }
   worldState.creatures = [];
   worldState.flocks = [];
   worldState.caterpillars = [];

@@ -10,15 +10,19 @@ function getZTexture() {
   c.width = 64;
   c.height = 64;
   const ctx = c.getContext("2d");
-  ctx.clearRect(0, 0, 64, 64);
-  ctx.fillStyle = "#fafaf2";
-  ctx.font = "italic bold 44px 'Quicksand', sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(0,0,0,0.45)";
-  ctx.shadowBlur = 4;
-  ctx.shadowOffsetY = 1;
-  ctx.fillText("z", 32, 34);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.moveTo(20, 20);
+  ctx.quadraticCurveTo(32, 18, 44, 20);
+  ctx.lineTo(17, 45);
+  ctx.quadraticCurveTo(30, 42, 44, 44);
+  ctx.strokeStyle = "rgba(72, 65, 122, 0.8)";
+  ctx.lineWidth = 13;
+  ctx.stroke();
+  ctx.strokeStyle = "#fff8da";
+  ctx.lineWidth = 8;
+  ctx.stroke();
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   _zTexture = tex;
@@ -30,33 +34,25 @@ function getZTexture() {
 const Z_LIFE = 2.4;
 const Z_SPAWN_INTERVAL = 0.9;
 const Z_RISE = 0.9;
-// Cached template — each sprite still needs its own material instance (opacity
-// animates independently per particle over its staggered life), but cloning
-// from one pre-built template avoids re-specifying the constant options object
-// (map/transparent/depthWrite) on every spawn.
-let _zMatTemplate = null;
-function getZMaterialTemplate() {
-  if (_zMatTemplate) return _zMatTemplate;
-  _zMatTemplate = new THREE.SpriteMaterial({
-    map: getZTexture(),
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-  });
-  return _zMatTemplate;
-}
+
+/** @param {object} c - sleeping walker */
 function spawnZ(c) {
-  const mat = getZMaterialTemplate().clone();
-  const s = new THREE.Sprite(mat);
-  const scale = 0.26 + Math.random() * 0.16;
-  s.scale.set(scale, scale, 1);
-  const startX = 0.15 + (Math.random() - 0.5) * 0.12;
-  s.position.set(startX, 0.85, 0);
+  let s = c.idleZSprites?.pop();
+  if (!s) {
+    s = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: getZTexture(),
+      transparent: true,
+      depthWrite: false,
+    }));
+    c.group.add(s);
+  }
+  s.visible = true;
+  s.layers.set(0);
   s.userData.life = 0;
-  s.userData.startX = startX;
+  s.userData.size = 0.26 + Math.random() * 0.16;
+  s.userData.startX = 0.15 + (Math.random() - 0.5) * 0.12;
   s.userData.driftX = (Math.random() - 0.5) * 0.25;
   s.userData.wobblePhase = Math.random() * Math.PI * 2;
-  c.group.add(s);
   c.zSprites.push(s);
 }
 
@@ -89,7 +85,7 @@ function sleepinessTarget(c, nf, smoothstep) {
 /**
  * Ease a creature's `c.sleepiness` toward the current night-driven target at
  * ~0.6/s so dawn/dusk transitions are smooth. Walkers smoothstep; fliers
- * (except fish) don't; sleepers (already asleep) and fish are untouched.
+ * (except fish) don't. Fully curled walkers skip draws for collapsed parts.
  * Extracted from stepCreature's per-frame head — call once per creature per frame.
  * @param {object} c - creature state; mutates `c.sleepiness` in place.
  * @param {number} dt - frame delta time in seconds.
@@ -103,6 +99,16 @@ export function updateSleepiness(c, dt, nightFactor) {
     const target = sleepinessTarget(c, nightFactor, false);
     c.sleepiness += (target - c.sleepiness) * Math.min(1, dt * 0.6);
   }
+
+  // Both the wake animation and natural dawn need these meshes back before
+  // their scale starts increasing. Keep eye anchors attached for POV mode.
+  const curled = !c.flies && (c.isSleeper || c.sleepiness > 0.6);
+  if (curled !== !!c.sleepPartsHidden) {
+    c.sleepPartsHidden = curled;
+    for (const e of c.eyeParts) e.visible = !curled;
+    if (c.belly) c.belly.visible = !curled;
+    if (c.antennae) for (const a of c.antennae) a.visible = !curled;
+  }
 }
 
 /**
@@ -111,38 +117,41 @@ export function updateSleepiness(c, dt, nightFactor) {
  * walker curled up at night via `c.sleepiness`); existing particles always
  * tick so they finish their fade-out after the creature wakes. Extracted
  * from stepCreature's per-frame head — call once per creature per frame.
- * @param {object} c - creature state; reads/pushes/splices `c.zSprites`.
+ * @param {object} c - creature state with oldest-first active `c.zSprites`.
  * @param {number} dt - frame delta time in seconds.
  */
 export function stepZParticles(c, dt) {
+  if (dt === 0) return;
+  const active = c.zSprites;
+  // Retire before spawning so even at the shortest cadence four slots suffice.
+  // Keep them attached for disposeGroup. Raycasting ignores visibility.
+  while (active.length && active[0].userData.life + dt >= Z_LIFE) {
+    const s = active.shift();
+    s.visible = false;
+    s.layers.disableAll();
+    (c.idleZSprites ??= []).push(s);
+  }
   const sleepStrength = c.isSleeper ? 1 : c.sleepiness;
   if (!c.flies && sleepStrength > 0.6) {
     c.zSpawnTimer -= dt;
     if (c.zSpawnTimer <= 0) {
-      spawnZ(c);
+      if (dt < Z_LIFE) spawnZ(c);
       c.zSpawnTimer = Z_SPAWN_INTERVAL * (0.7 + Math.random() * 0.6);
     }
   }
-  if (c.zSprites.length > 0) {
-    for (let i = c.zSprites.length - 1; i >= 0; i--) {
-      const s = c.zSprites[i];
-      s.userData.life += dt;
-      const u = s.userData.life / Z_LIFE;
-      if (u >= 1) {
-        c.group.remove(s);
-        s.material.dispose();
-        c.zSprites.splice(i, 1);
-        continue;
-      }
-      const fadeIn = Math.min(1, u / 0.18);
-      const fadeOut = u > 0.55 ? 1 - (u - 0.55) / 0.45 : 1;
-      s.material.opacity = 0.7125 * fadeIn * fadeOut;
-      s.position.y = 0.85 + u * Z_RISE;
-      s.position.x =
-        s.userData.startX +
-        s.userData.driftX * s.userData.life +
-        Math.sin(s.userData.wobblePhase + u * Math.PI * 2) * 0.06;
-    }
+  for (const s of active) {
+    const data = s.userData;
+    data.life += dt;
+    const u = data.life / Z_LIFE;
+    const fadeIn = Math.min(1, u / 0.18);
+    const fadeOut = u > 0.55 ? 1 - (u - 0.55) / 0.45 : 1;
+    const sway = Math.sin(data.wobblePhase + u * Math.PI * 2);
+    const size = data.size * (0.72 + 0.48 * u);
+    s.scale.set(size, size, 1);
+    s.material.rotation = sway * 0.18;
+    s.material.opacity = 0.7125 * fadeIn * fadeOut;
+    s.position.y = 0.85 + u * Z_RISE;
+    s.position.x = data.startX + data.driftX * data.life + sway * 0.06;
   }
 }
 
