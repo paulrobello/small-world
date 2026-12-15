@@ -6,6 +6,7 @@ import { makeCreature, makeCaterpillar, stepCreature, makeRingTrail } from "./fa
 import { FLORA_BUILDERS, resetFloraPool } from "./flora.js";
 import { mulberry32 } from "./seed.js";
 import { applyWindSway } from "./util.js";
+import { makeDewParts, makeWaterMaterial, stepWater } from "./environment.js";
 import { BLOOM_LAYER } from "./postfx.js";
 import { makeGrassMaterial, makeGrassBladeGeometry, tintGrassField } from "./grass.js";
 import {
@@ -312,21 +313,12 @@ const INSPECT_SCENERY_BUILDERS = {
   },
 
   water(biome) {
-    const g = new THREE.Group();
-    const geo = new THREE.PlaneGeometry(1.8, 1.8);
+    const geo = new THREE.RingGeometry(0, 0.87, 48, 10);
     geo.rotateX(-Math.PI / 2);
-    const col = new THREE.Color(biome.water || biome.fog);
-    const mat = new THREE.MeshStandardMaterial({
-      color: col,
-      transparent: true,
-      opacity: 0.55,
-      roughness: 0.32,
-      metalness: 0.18,
-    });
-    const m = new THREE.Mesh(geo, mat);
-    m.position.y = 0.001; // sit just above disc surface to avoid z-fighting
-    g.add(m);
-    return g;
+    const water = new THREE.Mesh(geo, makeWaterMaterial(biome));
+    // Both wave amplitudes can coincide. Keep the trough above the disc.
+    water.position.y = 0.085;
+    return new THREE.Group().add(water);
   },
 };
 
@@ -358,6 +350,7 @@ const VARIANTS_BY_CATEGORY = {
     { name: "shell",      kind: "flora", build: (biome) => groundCoverSpecimen(makeShellParts(biome), 3.2) },
     { name: "starfish",   kind: "flora", build: (biome) => groundCoverSpecimen(makeStarfishParts(biome), 3) },
     { name: "water",      kind: "flora", build: (biome) => INSPECT_SCENERY_BUILDERS.water(biome) },
+    { name: "dew",        kind: "flora", build: (biome) => groundCoverSpecimen(makeDewParts(biome), 9) },
   ]),
 };
 
@@ -946,17 +939,16 @@ export function setupInspect(scene, renderer, camera, controls) {
 }
 
 /**
- * Per-frame inspect-mode update: steps the current specimen's animation
- * (creature/caterpillar), honoring pause/frame-step. No-op for flora
- * specimens (wind sway runs via the global `uTime` uniform; no per-frame work
- * needed) or when no specimen is spawned.
+ * Creatures and water share the paused, frame-steppable specimen clock.
+ * Foliage wind uses the global time uniform.
  *
  * @param {number} dt - frame delta time in seconds (zeroed while paused; `_stepDt` overrides one paused frame-step)
  * @param {number} t - simulation time in seconds (frozen while paused)
  */
 export function stepInspect(dt, t) {
   if (!_specimen) return;
-  if (_specimenKind === "flora") return; // wind sway runs via global uTime; no per-frame work
+  const water = _specimenKind === "flora" && _currentVariants()[_variantIdx].name === "water";
+  if (_specimenKind === "flora" && !water) return;
   // Pause/step: when paused, zero dt and freeze t so all sin-time-driven
   // animations (bob, flap, breath) stop. ArrowRight while paused advances
   // exactly one ~16 ms frame.
@@ -975,7 +967,9 @@ export function stepInspect(dt, t) {
   } else {
     _frozenT = t;
   }
-  if (_specimenKind === "caterpillar") {
+  if (water) {
+    stepWater(_specimen.children[0], useDt, useT);
+  } else if (_specimenKind === "caterpillar") {
     stepInspectCaterpillar(_specimen, useDt);
   } else {
     stepCreature(_specimen, useDt, useT, _flatHeight);

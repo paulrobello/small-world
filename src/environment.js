@@ -25,12 +25,13 @@ export {
   placeInstanced,
   makeWildflowerField,
   makeVerdantGroveDetails,
+  makeDewParts,
   makeCloudPuffField,
   makePebbleField,
   makeBeachcombField,
 } from "./environment/groundcover.js";
 /** Reflective, wind-rippled water plane for water-adjacent biomes — see `src/environment/water.js`. */
-export { makeWaterPlane, stepWater } from "./environment/water.js";
+export { makeWaterMaterial, makeWaterPlane, stepWater } from "./environment/water.js";
 /** Re-exported so callers can keep importing grass from `environment.js` — see `src/grass.js` for the implementation. */
 export { makeGrassField } from "./grass.js";
 

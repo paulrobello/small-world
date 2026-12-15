@@ -121,119 +121,79 @@ export function placeInstanced(geo, mat, count, heightFn, opts = {}) {
 
 // ─── wildflower geometries (pooled, shared across all calls) ───
 
-// Thin tapered stem.
+// Four sides keep the bent stem round at field scale with smooth normals.
 export const _wfStemGeo = /* @__PURE__ */ (() => {
-  const geo = new THREE.CylinderGeometry(0.006, 0.012, 0.44, 5, 2, true).translate(0, 0.22, 0);
-  // slight organic curve
+  const geo = new THREE.CylinderGeometry(0.006, 0.012, 0.44, 4, 2, true).translate(0, 0.22, 0);
   const pos = geo.attributes.position;
+  const colors = [];
   for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i);
-    const t = y / 0.44;
-    pos.setX(i, pos.getX(i) + Math.sin(t * Math.PI * 0.8) * 0.008);
+    const t = pos.getY(i) / 0.44;
+    pos.setX(i, pos.getX(i) + Math.sin(t * Math.PI) * 0.006);
+    colors.push(0.58 + t * 0.78, 0.68 + t * 0.61, 0.75 + t * 0.23);
   }
-  pos.needsUpdate = true;
-  geo.computeVertexNormals();
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
   return geo;
 })();
 
-// Small pistil (flower center) — flattened yellow sphere.
+// Honey-colored pollen rim with a raised, pale crown.
 export const _wfPistilGeo = /* @__PURE__ */ (() => {
-  const geo = new THREE.SphereGeometry(0.022, 6, 4);
-  geo.scale(1, 0.65, 1);
-  return geo;
+  const positions = [0, 0.021, 0, 0, -0.009, 0];
+  const colors = [1.34, 1.46, 1.62, 0.51, 0.21, 0.12];
+  const indices = [];
+  for (let i = 0; i < 6; i++) {
+    const a = i * Math.PI / 3;
+    positions.push(0.023 * Math.sin(a), 0.006, 0.023 * Math.cos(a));
+    colors.push(1.05, i % 2 ? 0.63 : 0.78, 0.24);
+    const next = 2 + (i + 1) % 6;
+    indices.push(0, i + 2, next, 1, next, i + 2);
+  }
+  return coloredGeometry(positions, colors, indices);
 })();
 export const _wfPistilMat = /* @__PURE__ */ new THREE.MeshStandardMaterial({
-  color: "#ffe135",
-  flatShading: true,
-  roughness: 0.5,
+  color: "#ffcf59",
+  vertexColors: true,
+  roughness: 0.63,
 });
 
-// Small petal — a shorter, wider version of the leafball teardrop.
-export const _wfPetalGeo = /* @__PURE__ */ (() => {
-  const lengthSegs = 4;
-  const widthSegs = 2;
-  const positions = [];
-  const colors = [];
-  const uvs = [];
-  const indices = [];
-  for (let iy = 0; iy <= lengthSegs; iy++) {
-    const v = iy / lengthSegs;
-    const halfWidth = Math.max(0.004, 0.045 * Math.sin(Math.PI * v) ** 0.6);
-    for (let ix = 0; ix <= widthSegs; ix++) {
-      const u = ix / widthSegs;
-      const side = u * 2 - 1;
-      const centerLift = (1 - Math.abs(side)) * 0.006 * (1 - v * 0.4);
-      const tipCurl = 0.025 * v ** 1.3;
-      positions.push(side * halfWidth, v * 0.08, tipCurl + centerLift);
-      const light = 0.68 + 0.46 * v + 0.08 * Math.abs(side);
-      colors.push(light + 0.14 * (1 - v), light, light - 0.19 * (1 - v));
-      uvs.push(u, v);
-    }
-  }
-  for (let iy = 0; iy < lengthSegs; iy++) {
-    for (let ix = 0; ix < widthSegs; ix++) {
-      const a = iy * (widthSegs + 1) + ix;
-      const b = a + 1;
-      const c = a + widthSegs + 1;
-      const d = c + 1;
-      indices.push(a, c, b, b, c, d);
-    }
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-})();
+// The petal splays along +Y, so its -Z edges turn upward around the throat.
+export const _wfPetalGeo = /* @__PURE__ */ coloredGeometry([
+  0, 0, 0,                     0, 0.039, 0.014,
+  -0.03, 0.018, 0.003,        -0.044, 0.046, 0.005,
+  -0.029, 0.073, 0.01,         0, 0.083, 0.016,
+  0.029, 0.073, 0.01,          0.044, 0.046, 0.005,
+  0.03, 0.018, 0.003,
+], [
+  0.91, 0.42, 0.18,   0.94, 0.76, 0.68,
+  0.87, 0.61, 0.50,   1.09, 0.99, 0.98,
+  1.24, 1.18, 1.25,   1.32, 1.28, 1.38,
+  1.24, 1.18, 1.25,   1.09, 0.99, 0.98,
+  0.87, 0.61, 0.50,
+], [
+  1, 0, 2, 1, 2, 3, 1, 3, 4, 1, 4, 5,
+  1, 5, 6, 1, 6, 7, 1, 7, 8, 1, 8, 0,
+]);
 
-// Small leaf — reused from leafballtree shape but miniaturised.
-export const _wfLeafGeo = /* @__PURE__ */ (() => {
-  const lengthSegs = 4;
-  const widthSegs = 2;
-  const positions = [];
-  const colors = [];
-  const uvs = [];
-  const indices = [];
-  for (let iy = 0; iy <= lengthSegs; iy++) {
-    const v = iy / lengthSegs;
-    const halfWidth = Math.max(0.003, 0.045 * Math.sin(Math.PI * v) ** 0.72 * (1 - v * 0.16));
-    for (let ix = 0; ix <= widthSegs; ix++) {
-      const u = ix / widthSegs;
-      const side = u * 2 - 1;
-      const centerLift = (1 - Math.abs(side)) * 0.005 * (1 - v * 0.35);
-      const tipCurl = 0.030 * v ** 1.45;
-      const edgeCurl = -Math.abs(side) * 0.005 * Math.sin(Math.PI * v);
-      positions.push(side * halfWidth, -v * 0.15, tipCurl + centerLift + edgeCurl);
-      const light = 0.66 + 0.6 * v + 0.2 * (1 - Math.abs(side));
-      colors.push(light * 1.12, light, light * 0.89);
-      uvs.push(u, v);
-    }
-  }
-  for (let iy = 0; iy < lengthSegs; iy++) {
-    for (let ix = 0; ix < widthSegs; ix++) {
-      const a = iy * (widthSegs + 1) + ix;
-      const b = a + 1;
-      const c = a + widthSegs + 1;
-      const d = c + 1;
-      indices.push(a, c, b, b, c, d);
-    }
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-})();
+// Leaves pitch the opposite way. A raised midrib catches light on the fold.
+export const _wfLeafGeo = /* @__PURE__ */ coloredGeometry([
+  0, 0, 0,                  0, -0.07, 0.024,
+  -0.036, -0.045, 0,       -0.039, -0.094, 0.009,
+  0, -0.15, 0.031,          0.039, -0.094, 0.009,
+  0.036, -0.045, 0,
+], [
+  0.48, 0.57, 0.56,   1.47, 1.39, 0.97,
+  0.68, 0.81, 0.73,   1.13, 1.08, 0.85,
+  1.68, 1.48, 1.01,   1.13, 1.08, 0.85,
+  0.68, 0.81, 0.73,
+], [
+  1, 0, 2, 1, 2, 3, 1, 3, 4,
+  1, 4, 5, 1, 5, 6, 1, 6, 0,
+]);
 
 // Pooled materials (green stem/leaf, per-color petal).
 export const _wfStemMat = /* @__PURE__ */ applyWindSway(
   new THREE.MeshStandardMaterial({
-    color: "#2d5a1e",
-    flatShading: true,
+    color: "#366522",
+    vertexColors: true,
     roughness: 0.85,
   }),
   1.0
@@ -243,7 +203,6 @@ export const _wfLeafMat = /* @__PURE__ */ applyWindSway(
     color: "#3a7228",
     vertexColors: true,
     side: THREE.DoubleSide,
-    flatShading: true,
     roughness: 0.80,
   }),
   1.0
@@ -258,8 +217,7 @@ export function _wfPetalMat(color, glow) {
       emissive: glow ? baseCol.clone() : 0x000000,
       emissiveIntensity: glow ? 1.1 : 0,
       side: THREE.DoubleSide,
-      flatShading: true,
-      roughness: 0.4,
+      roughness: 0.56,
     }),
     1.2
   );
@@ -487,6 +445,27 @@ export function makeWildflowerField(biome, heightFn, excludedCircles = []) {
   return meshes;
 }
 
+/** @param {object} biome */
+export function makeDewParts(biome) {
+  const geometry = new THREE.SphereGeometry(0.032, 6, 3);
+  geometry.scale(1.13, 0.92, 1.13);
+  const pos = geometry.attributes.position;
+  const colors = [];
+  for (let i = 0; i < pos.count; i++) {
+    const t = 0.5 + pos.getY(i) / 0.059;
+    const glint = t > 0.7 && pos.getX(i) > 0.03 ? 1.4 : 0;
+    colors.push(0.17 + 0.86 * t + glint, 0.54 + 0.53 * t + glint, 0.65 + 0.5 * t + glint);
+  }
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  const material = new THREE.MeshStandardMaterial({
+    color: new THREE.Color("#e2fff6").lerp(new THREE.Color(biome.sky), 0.16),
+    vertexColors: true,
+    emissive: new THREE.Color("#bbfff0").multiplyScalar(0.08),
+    roughness: 0.16,
+  });
+  return { geometry, material };
+}
+
 /**
  * Build the verdant-grove-only dew-bead ground cover, gated on
  * `biome.groveDetails.groundCover`.
@@ -501,15 +480,8 @@ export function makeVerdantGroveDetails(biome, heightFn, excludedCircles = []) {
   const group = new THREE.Group();
   group.name = "verdant-grove-details";
 
-  const dewGeo = new THREE.SphereGeometry(0.032, 6, 5);
-  const dewMat = new THREE.MeshStandardMaterial({
-    color: "#f2fff0",
-    emissive: new THREE.Color("#d6ffd0").multiplyScalar(0.18),
-    flatShading: false,
-    roughness: 0.18,
-    metalness: 0.08,
-  });
-  const dew = placeInstanced(dewGeo, dewMat, _coverScale(38), heightFn, {
+  const { geometry, material } = makeDewParts(biome);
+  const dew = placeInstanced(geometry, material, _coverScale(38), heightFn, {
     yOffset: 0.085,
     minScale: 0.45,
     maxScale: 0.95,
@@ -522,10 +494,10 @@ export function makeVerdantGroveDetails(biome, heightFn, excludedCircles = []) {
     excludedCircles,
   });
   dew.name = "dew-beads";
-  dew.userData.inspect = { category: "flora", variant: "wildflower" };
+  dew.userData.inspect = { category: "flora", variant: "dew" };
   group.add(dew);
 
-  group.userData.inspect = { category: "flora", variant: "grassblade" };
+  group.userData.inspect = dew.userData.inspect;
   return group;
 }
 

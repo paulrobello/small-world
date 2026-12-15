@@ -191,19 +191,26 @@ function buildTerrainPBRTextures(biome, heightFn) {
   const normalImage = normalCtx.createImageData(size, size);
   const materialImage = materialCtx.createImageData(size, size);
   const worldSize = state.ISLAND_SIZE;
-  const texelWorld = worldSize / size;
+  const texelWorld = worldSize / (size - 1);
   const normalStrength = biome.cloudlike ? 0.55 : 0.82;
 
-  for (let py = 0; py < size; py++) {
+  // A one-texel border keeps central differences valid at the island bounds.
+  const rows = Array.from({ length: 3 }, () => new Float64Array(size + 2));
+  for (let py = -2; py < size; py++) {
+    const next = rows[(py + 2) % 3];
+    const nextZ = ((py + 1) / (size - 1) - 0.5) * worldSize;
+    for (let px = -1; px <= size; px++) {
+      const x = (px / (size - 1) - 0.5) * worldSize;
+      next[px + 1] = sampleDetailHeight(heightFn, biome, x, nextZ);
+    }
+    if (py < 0) continue;
+    const prev = rows[py % 3];
+    const curr = rows[(py + 1) % 3];
     const z = (py / (size - 1) - 0.5) * worldSize;
     for (let px = 0; px < size; px++) {
       const x = (px / (size - 1) - 0.5) * worldSize;
-      const hL = sampleDetailHeight(heightFn, biome, x - texelWorld, z);
-      const hR = sampleDetailHeight(heightFn, biome, x + texelWorld, z);
-      const hD = sampleDetailHeight(heightFn, biome, x, z - texelWorld);
-      const hU = sampleDetailHeight(heightFn, biome, x, z + texelWorld);
-      const dX = (hR - hL) / (texelWorld * 2);
-      const dZ = (hU - hD) / (texelWorld * 2);
+      const dX = (curr[px + 2] - curr[px]) / (texelWorld * 2);
+      const dZ = (next[px + 1] - prev[px + 1]) / (texelWorld * 2);
       const normal = _scratchNormal.set(-dX * normalStrength, 1, -dZ * normalStrength).normalize();
       const slope = clamp01((Math.abs(dX) + Math.abs(dZ)) * 0.45);
       const grain = clamp01(detailNoise(x * 1.8, z * 1.8, state.currentSeed + 97) * 0.5 + 0.5);
@@ -223,7 +230,7 @@ function buildTerrainPBRTextures(biome, heightFn) {
 
       materialImage.data[index + 0] = Math.round(clamp01(roughness) * 255);
       materialImage.data[index + 1] = Math.round(clamp01(roughness) * 255);
-      materialImage.data[index + 2] = 0;
+      materialImage.data[index + 2] = Math.round(clamp01(0.5 + (grain - 0.5) * (biome.cloudlike ? 0.18 : 0.56) - slope * 0.10) * 255);
       materialImage.data[index + 3] = Math.round(clamp01(specular) * 255);
     }
   }
@@ -275,7 +282,7 @@ function buildLeafballBarkTextures() {
 
       materialImage.data[index + 0] = Math.round(clamp01(roughness) * 255);
       materialImage.data[index + 1] = Math.round(clamp01(roughness) * 255);
-      materialImage.data[index + 2] = 0;
+      materialImage.data[index + 2] = Math.round(clamp01(0.5 + (ridge - 0.5) * 0.86 + fineBarkGrain * 0.25) * 255);
       materialImage.data[index + 3] = Math.round(clamp01(specular) * 255);
     }
   }
@@ -325,7 +332,7 @@ function buildLeafballLeafTextures() {
 
       materialImage.data[index + 0] = Math.round(clamp01(roughness) * 255);
       materialImage.data[index + 1] = Math.round(clamp01(roughness) * 255);
-      materialImage.data[index + 2] = 0;
+      materialImage.data[index + 2] = Math.round(clamp01(0.38 + edgeFalloff * 0.20 + leafVein * 0.36 + secondaryVeins * 0.95) * 255);
       materialImage.data[index + 3] = Math.round(clamp01(leafSpecular) * 255);
     }
   }
@@ -379,7 +386,7 @@ function buildDeadTreeBarkTextures() {
 
       materialImage.data[index + 0] = Math.round(clamp01(roughness) * 255);
       materialImage.data[index + 1] = Math.round(clamp01(roughness) * 255);
-      materialImage.data[index + 2] = 0;
+      materialImage.data[index + 2] = Math.round(clamp01(0.5 + charredRidge * 0.76 + (silveryAshGrain - 0.5) * 0.24 - splitDepth * 0.52) * 255);
       materialImage.data[index + 3] = Math.round(clamp01(specular) * 255);
     }
   }
@@ -454,7 +461,7 @@ function buildFlyerNestTwigTextures() {
 
       materialImage.data[index + 0] = Math.round(clamp01(roughness) * 255);
       materialImage.data[index + 1] = Math.round(clamp01(roughness) * 255);
-      materialImage.data[index + 2] = 0;
+      materialImage.data[index + 2] = Math.round(clamp01(0.46 + raised * 0.25) * 255);
       materialImage.data[index + 3] = Math.round(clamp01(specular) * 255);
     }
   }
@@ -481,7 +488,7 @@ function buildStoneTextures() {
     const v = py / (size - 1);
     for (let px = 0; px < size; px++) {
       const u = px / (size - 1);
-      const cellNoise = hashNoise(Math.floor(px / 8), Math.floor(py / 8), state.currentSeed + 947);
+      const cellNoise = smoothHashNoise(u * 6, v * 5, state.currentSeed + 947);
       const grain =
         Math.sin((u * 17.0 + v * 5.0) * Math.PI + cellNoise * 2.1) * 0.20 +
         Math.sin((u * 41.0 - v * 19.0) * Math.PI) * 0.10 +
@@ -512,7 +519,7 @@ function buildStoneTextures() {
 
       materialImage.data[index + 0] = Math.round(clamp01(roughness) * 255);
       materialImage.data[index + 1] = Math.round(clamp01(roughness) * 255);
-      materialImage.data[index + 2] = 0;
+      materialImage.data[index + 2] = Math.round(clamp01(0.53 + (cellNoise - 0.5) * 0.43 + grain * 0.32 - deepStoneCut * 0.50 - pitted * 0.42) * 255);
       materialImage.data[index + 3] = Math.round(clamp01(specular) * 255);
     }
   }
@@ -576,7 +583,7 @@ function buildPlainRockTextures() {
 
       materialImage.data[index + 0] = Math.round(clamp01(roughness) * 255);
       materialImage.data[index + 1] = Math.round(clamp01(roughness) * 255);
-      materialImage.data[index + 2] = 0;
+      materialImage.data[index + 2] = Math.round(clamp01(0.57 + h * 0.95 + (grain - 0.5) * 0.18) * 255);
       materialImage.data[index + 3] = Math.round(clamp01(specular) * 255);
     }
   }
@@ -673,7 +680,7 @@ function buildMushroomCapTextures() {
 
       materialImage.data[index + 0] = Math.round(clamp01(roughness) * 255);
       materialImage.data[index + 1] = Math.round(clamp01(roughness) * 255);
-      materialImage.data[index + 2] = 0;
+      materialImage.data[index + 2] = Math.round(clamp01(0.5 + softCapMottle * 0.48 + capFreckles * 0.52 - pores * 0.42) * 255);
       materialImage.data[index + 3] = Math.round(clamp01(specular) * 255);
     }
   }
@@ -746,7 +753,7 @@ function buildMushroomUndersideTextures() {
 
       materialImage.data[index + 0] = Math.round(clamp01(roughness) * 255);
       materialImage.data[index + 1] = Math.round(clamp01(roughness) * 255);
-      materialImage.data[index + 2] = 0;
+      materialImage.data[index + 2] = Math.round(clamp01(0.5 - gillInk * 0.14) * 255);
       materialImage.data[index + 3] = Math.round(clamp01(specular) * 255);
     }
   }
@@ -761,11 +768,30 @@ function buildMushroomUndersideTextures() {
   };
 }
 
+// Roughness (G), relief tint (B) and specular intensity (A) share one UV and sample.
+const packedPhysicalLighting = replaceOrWarn(
+  THREE.ShaderChunk.lights_physical_fragment,
+  "texture2D( specularIntensityMap, vSpecularIntensityMapUv ).a",
+  "texelRoughness.a",
+  "pbr.packedSpecular"
+);
+
 function applyDetailMaps(material, normalTexture, materialTexture, colorTexture = null) {
   if (colorTexture) material.map = colorTexture;
   material.normalMap = normalTexture;
   material.roughnessMap = materialTexture;
   material.specularIntensityMap = materialTexture;
+  const prev = material.onBeforeCompile;
+  material.onBeforeCompile = (shader) => {
+    prev(shader);
+    shader.fragmentShader = replaceOrWarn(
+      shader.fragmentShader,
+      "#include <lights_physical_fragment>",
+      `diffuseColor.rgb *= 1.0 + (texelRoughness.b - 0.5) * vec3(0.50, 0.43, 0.35);
+      ${packedPhysicalLighting}`,
+      "pbr.packedLighting"
+    );
+  };
   material.userData.pbrDetailTextures = [normalTexture, materialTexture, colorTexture].filter(Boolean);
   return material;
 }

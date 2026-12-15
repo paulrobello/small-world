@@ -17,11 +17,12 @@ globalThis.document = {
       width: 0,
       height: 0,
       getContext() {
+        const canvas = this;
         return {
           createImageData(w, h) {
             return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
           },
-          putImageData() {},
+          putImageData(image) { canvas.data = image.data; },
         };
       },
     };
@@ -35,7 +36,11 @@ const { BIOMES } = await import('../src/biomes.js');
 state.userSettings.pbrDetails = true;
 const golden = BIOMES.find((biome) => biome.id === 'golden');
 assert(golden, 'golden steppe biome should exist.');
-const heightFn = () => 0;
+let heightCalls = 0;
+const heightFn = (x, z) => {
+  heightCalls++;
+  return 2 * x - z;
+};
 
 const terrainMesh = makeTerrain(golden, heightFn);
 const { geometry } = terrainMesh;
@@ -74,6 +79,31 @@ assert.equal(
   THREE.NoColorSpace,
   'procedural PBR data textures should be sampled as data, not color-managed albedo.'
 );
+const { width, data: normals } = terrainMesh.material.normalMap.image;
+assert.equal(heightCalls - positions.count, (width + 2) ** 2,
+  'terrain normals should reuse one height sample per texel plus the border');
+const packed = terrainMesh.material.roughnessMap.image.data;
+let lightest = 0;
+let darkest = 255;
+for (let i = 2; i < packed.length; i += 4) {
+  lightest = Math.max(lightest, packed[i]);
+  darkest = Math.min(darkest, packed[i]);
+}
+assert.ok(darkest < 96 && lightest > 144, 'terrain grain should carry both highlight and cavity tones');
+for (const row of [0, 1, width / 2, width - 1]) {
+  for (const col of [0, width / 2, width - 1]) {
+    const i = (row * width + col) * 4;
+    assert.ok(normals[i] < 128 && normals[i + 1] > 128 && normals[i + 2] > 128,
+      'central differences should face up the same slope even at the border');
+  }
+}
+const shader = { ...THREE.ShaderLib.physical, uniforms: {} };
+terrainMesh.material.onBeforeCompile(shader);
+const fragment = shader.fragmentShader.replace(/#include <(\w+)>/g, (_, key) => THREE.ShaderChunk[key]);
+assert.match(fragment, /terrainClipDistance/, 'the PBR hook should compose with island clipping');
+assert.equal(fragment.match(/texture2D\(\s*(roughnessMap|specularIntensityMap)\s*,/g)?.length, 1);
+assert.match(fragment, /specularIntensityFactor \*= texelRoughness\.a/);
+assert.match(fragment, /diffuseColor\.rgb.*texelRoughness\.b/);
 
 // Fallback path: pbrDetails off should skip canvas work entirely and
 // return a plain MeshStandardMaterial.
