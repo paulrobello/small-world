@@ -536,29 +536,34 @@ export function fern(biome) {
       frond.add(stem);
 
       const leafletPairs = 5 + Math.floor(Math.random() * 2);
+      const matrices = [];
       for (let j = 0; j < leafletPairs; j++) {
         const t = (j + 1) / (leafletPairs + 1);
         const y = frondLength * (0.14 + t * 0.70);
         const leafletScale = 0.72 + t * 0.46 + Math.random() * 0.08;
         for (const side of [-1, 1]) {
-          const leaflet = new THREE.Mesh(leafletGeo, leafMat);
+          const leaflet = new THREE.Object3D();
           leaflet.position.set(side * (0.006 + t * 0.010), y, (Math.random() - 0.5) * 0.010);
           leaflet.rotation.z = side * (0.82 + t * 0.34 + Math.random() * 0.12);
           leaflet.rotation.y = side * (0.10 + Math.random() * 0.18);
           leaflet.rotation.x = -0.14 + t * 0.20 + (Math.random() - 0.5) * 0.08;
           leaflet.scale.setScalar(leafletScale);
-          leaflet.castShadow = castMicroShadow;
-          frond.add(leaflet);
+          leaflet.updateMatrix();
+          matrices.push(leaflet.matrix);
         }
       }
 
-      const tip = new THREE.Mesh(leafletGeo, leafMat);
-      tip.position.y = frondLength * 0.90;
-      tip.rotation.z = (Math.random() - 0.5) * 0.16;
-      tip.rotation.x = 0.08 + Math.random() * 0.10;
-      tip.scale.setScalar(0.80 + Math.random() * 0.16);
-      tip.castShadow = castMicroShadow;
-      frond.add(tip);
+      // The batch takes the old tip mesh's UUID slot in the seeded stream.
+      const leaves = new THREE.InstancedMesh(leafletGeo, leafMat, matrices.length + 1);
+      for (let j = 0; j < matrices.length; j++) leaves.setMatrixAt(j, matrices[j]);
+      const tipZ = (Math.random() - 0.5) * 0.16;
+      const tipX = 0.08 + Math.random() * 0.10;
+      const scale = 0.80 + Math.random() * 0.16;
+      const tip = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(tipX, 0, tipZ));
+      tip.scale(new THREE.Vector3(scale, scale, scale)).setPosition(0, frondLength * 0.90, 0);
+      leaves.setMatrixAt(matrices.length, tip);
+      leaves.castShadow = castMicroShadow;
+      frond.add(leaves);
 
       g.add(frond);
     }

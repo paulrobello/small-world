@@ -256,6 +256,8 @@ export function disposeGroup(g, { skip } = {}) {
   const disposedMaterials = new Set();
   const disposedTextures = new Set();
   g.traverse((o) => {
+    // Instance buffers belong to the mesh even when its geometry is pooled.
+    if (o.isInstancedMesh) o.dispose();
     if (o.geometry && !(skip && skip.has(o.geometry))) o.geometry.dispose();
     if (o.material) {
       const mats = Array.isArray(o.material) ? o.material : [o.material];

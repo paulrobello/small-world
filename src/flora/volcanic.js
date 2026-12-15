@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { jitterGeo, applyWindSway } from "../util.js";
 import { BLOOM_LAYER } from "../postfx.js";
-import { pooled, applyBalloonPuffWisps } from "./_shared.js";
+import { pooled, applyBalloonPuffWisps, joinFloraParts, skipFloraUUIDs } from "./_shared.js";
 import { GLSL_HASH_FLOAT } from "../shaders/noise.js";
 
 /**
@@ -77,31 +77,30 @@ export function balloontree(biome) {
         biome.cloudlike ? 1.08 : 0.48
       )
     );
+    const solidPuffs = [];
+    let canopy;
+    /** @param {number} radius @param {number} jitter */
+    function makePuff(radius, jitter) {
+      const geo = jitterGeo(new THREE.IcosahedronGeometry(radius, 1), jitter);
+      geo.setAttribute("aPuffLocal", geo.attributes.position.clone());
+      if (canopy) skipFloraUUIDs(1);
+      else canopy = new THREE.Mesh(geo, puffMat);
+      solidPuffs.push(geo);
+      return geo;
+    }
     const puffs = biome.cloudlike ? 7 + Math.floor(Math.random() * 4) : 4 + Math.floor(Math.random() * 3);
     for (let i = 0; i < puffs; i++) {
       const r = biome.cloudlike ? 0.22 + Math.random() * 0.34 : 0.32 + Math.random() * 0.18;
-      const puff = new THREE.Mesh(
-        jitterGeo(new THREE.IcosahedronGeometry(r, 1), r * 0.12),
-        puffMat
-      );
+      const puff = makePuff(r, r * 0.12);
       const a = (i / puffs) * Math.PI * 2;
       const ring = 0.2 + Math.random() * 0.15;
-      puff.position.set(
+      puff.translate(
         Math.cos(a) * ring,
         trunkH + 0.1 + Math.random() * 0.25,
         Math.sin(a) * ring
       );
-      puff.castShadow = true;
-      g.add(puff);
     }
-    // crowning puff
-    const crown = new THREE.Mesh(
-      jitterGeo(new THREE.IcosahedronGeometry(0.45, 1), 0.055),
-      puffMat
-    );
-    crown.position.y = trunkH + 0.5;
-    crown.castShadow = true;
-    g.add(crown);
+    makePuff(0.45, 0.055).translate(0, trunkH + 0.5, 0);
     const detailPuffs = biome.cloudlike ? 8 + Math.floor(Math.random() * 5) : 0;
     if (detailPuffs) {
       const detailPuffMat = pooled("balloontree.puff.detail.mat", () =>
@@ -128,12 +127,18 @@ export function balloontree(biome) {
       );
       const yAxis = new THREE.Vector3(0, 1, 0);
       const tetherRoot = new THREE.Vector3(0, trunkH * 0.92, 0);
+      const matrix = new THREE.Matrix4();
+      const rotation = new THREE.Quaternion();
+      const scale = new THREE.Vector3(1, 1, 1);
+      let tethers;
       for (let i = 0; i < detailPuffs; i++) {
         const r = 0.055 + Math.random() * 0.055;
         const puff = new THREE.Mesh(
           jitterGeo(new THREE.IcosahedronGeometry(r, 1), r * 0.08),
           detailPuffMat
         );
+        // Translucent puffs need independent depth sorting.
+        puff.geometry.setAttribute("aPuffLocal", puff.geometry.attributes.position);
         const a = (i / detailPuffs) * Math.PI * 2 + Math.random() * 0.32;
         const ring = 0.18 + Math.random() * 0.38;
         puff.position.set(
@@ -144,35 +149,34 @@ export function balloontree(biome) {
         puff.castShadow = true;
         g.add(puff);
 
-        const tetherEnd = puff.position.clone();
-        const tetherDelta = tetherEnd.clone().sub(tetherRoot);
-        const tetherLength = tetherDelta.length();
-        const tether = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.006, 0.004, tetherLength, 5),
-          tetherMat
-        );
-        tether.position.copy(tetherRoot).add(tetherEnd).multiplyScalar(0.5);
-        tether.quaternion.setFromUnitVectors(yAxis, tetherDelta.normalize());
-        g.add(tether);
+        if (i === 0) {
+          tethers = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.006, 0.004, 1, 5), tetherMat, detailPuffs);
+          g.add(tethers);
+        } else {
+          skipFloraUUIDs(2);
+        }
+        const delta = puff.position.clone().sub(tetherRoot);
+        scale.y = delta.length();
+        rotation.setFromUnitVectors(yAxis, delta.normalize());
+        matrix.compose(puff.position.clone().lerp(tetherRoot, 0.5), rotation, scale);
+        tethers.setMatrixAt(i, matrix);
       }
     }
     const satellitePuffs = biome.cloudlike ? 5 + Math.floor(Math.random() * 4) : 0;
     for (let i = 0; i < satellitePuffs; i++) {
       const r = 0.12 + Math.random() * 0.12;
-      const puff = new THREE.Mesh(
-        jitterGeo(new THREE.IcosahedronGeometry(r, 1), r * 0.10),
-        puffMat
-      );
+      const puff = makePuff(r, r * 0.10);
       const a = Math.random() * Math.PI * 2;
       const ring = 0.34 + Math.random() * 0.22;
-      puff.position.set(
+      puff.translate(
         Math.cos(a) * ring,
         trunkH + 0.32 + Math.random() * 0.46,
         Math.sin(a) * ring
       );
-      puff.castShadow = true;
-      g.add(puff);
     }
+    canopy.geometry = joinFloraParts(solidPuffs);
+    canopy.castShadow = true;
+    g.add(canopy);
     g.userData.capTopY = trunkH + 0.95;
     g.userData.obstacleTopY = trunkH + (biome.cloudlike ? 1.08 : 0.95);
     return g;

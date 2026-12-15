@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { BIOMES } from '../src/biomes.js';
+import { mulberry32 } from '../src/seed.js';
+
+globalThis.__APP_VERSION__ = 'test';
+const { state } = await import('../src/state.js');
+const { FLORA_BUILDERS, withIsolatedFloraPool } = await import('../src/flora.js');
+const { cloneGiantFloraMaterial } = await import('../src/flora/_shared.js');
+
+// The original unbatched builders consumed these counts with detail maps off.
+// Three.js allocates UUIDs from the same seeded stream as world placement.
+const settings = state.userSettings;
+const pbr = settings.pbrDetails;
+const originalRandom = Math.random;
+try {
+  settings.pbrDetails = false;
+  for (const [variant, id, draws, meshes] of [
+    ['balloontree', 'cloud', 3952, 15],
+    ['balloontree', 'desert', 865, 2],
+    ['fairyring', 'verdant', 372, 5],
+    ['bigmushroom', 'golden', 140, 4],
+  ]) {
+    const rng = mulberry32(0x2676);
+    let count = 0;
+    Math.random = () => { count++; return rng(); };
+    const biome = BIOMES.find(b => b.id === id);
+    const group = withIsolatedFloraPool(() => FLORA_BUILDERS[variant](biome));
+    assert.equal(count, draws, variant + ' must leave the world stream unchanged');
+    assert.equal(group.children.length, meshes);
+    if (variant === 'bigmushroom') {
+      const spots = group.children.find(c => c.userData.spotCount);
+      assert.equal(spots.userData.spotCount, 5);
+      assert.equal(spots.geometry.attributes.color.count, spots.geometry.attributes.position.count);
+      group.traverse(child => {
+        if (child.isMesh) child.material = cloneGiantFloraMaterial(child);
+      });
+      assert.equal(count, 172, 'Giant promotion preserves the former eight material clones');
+    } else if (variant === 'fairyring') {
+      const [stems, caps, gills] = group.children.filter(c => c.isInstancedMesh);
+      assert.equal(stems.count, 12);
+      assert.equal(caps.count, stems.count);
+      assert.equal(gills.count, stems.count);
+      assert(stems.castShadow && caps.castShadow && !gills.castShadow);
+      assert.equal(caps.material.shadowSide, THREE.DoubleSide);
+      assert.deepEqual(caps.instanceMatrix.array, gills.instanceMatrix.array);
+      assert(new Set(caps.instanceColor.array).size > 3);
+      assert.equal(group.userData.willowispCount, 3);
+    } else {
+      const canopy = group.children.find(c => c.geometry.attributes.aPuffLocal && !c.material.transparent);
+      const shader = { ...THREE.ShaderLib.standard, uniforms: {} };
+      canopy.material.onBeforeCompile(shader);
+      assert.equal(canopy.material.defines.WIND_LOCAL_HEIGHT, 'aPuffLocal.y');
+      assert.match(shader.vertexShader, /attribute vec3 aPuffLocal;/);
+      assert.match(shader.vertexShader, /max\(WIND_LOCAL_HEIGHT, 0\.0\)/);
+      assert.equal(shader.uniforms.uTime, state.windUniforms.uTime);
+    }
+  }
+} finally {
+  Math.random = originalRandom;
+  settings.pbrDetails = pbr;
+}
+
+console.log('flora-detail-batching.test.mjs passed');

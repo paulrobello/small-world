@@ -76,7 +76,11 @@ export function applyWindSway(material, strength = 1.0) {
         "#include <begin_vertex>",
         `#include <begin_vertex>
         {
-          float windY = max(transformed.y, 0.0);
+          #ifdef WIND_LOCAL_HEIGHT
+            float windY = max(WIND_LOCAL_HEIGHT, 0.0);
+          #else
+            float windY = max(transformed.y, 0.0);
+          #endif
           float windAmp = windY * windY * uWindStrength * uFoliageWind;
           // World-space wind: noise is sampled in world coords so neighbouring
           // instances bend coherently. For InstancedMesh with random per-instance

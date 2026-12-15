@@ -58,13 +58,12 @@ const stem = frondParts.find((c) => c.geometry.type === 'CylinderGeometry');
 assert(stem, 'Fern fronds should each have a stem built from a cylinder, not the old cone-blade generator.');
 assert.equal(stem.material.flatShading, false, 'Fern stem should be smooth-shaded.');
 
-const leaflets = frondParts.filter((c) => c !== stem);
-assert(leaflets.length >= 10, 'Fern fronds should have multiple paired leaflets plus a tip leaflet.');
-const leafletZRotations = leaflets.map((leaflet) => leaflet.rotation.z);
-assert(
-  new Set(leafletZRotations).size > 1,
-  'Fern leaflets should vary in rotation per leaflet, not share one fixed pose.'
-);
+const leaflets = frondParts.find((c) => c.isInstancedMesh);
+assert(fronds.every((f) => f.children.length === 2), 'One stem and one leaflet batch per frond.');
+assert([11, 13].includes(leaflets.count), 'Five or six pairs plus a tip.');
+const matrices = leaflets.instanceMatrix.array;
+assert(matrices[4] * matrices[20] < 0, 'Paired leaflets should lean in opposite directions.');
+assert(matrices.at(-3) > matrices[13], 'The tip should sit above the first pair.');
 
 const castMicroShadow = shouldCastMicroFloraShadow(verdant);
 assert.equal(
@@ -74,9 +73,15 @@ assert.equal(
 );
 assert.equal(stem.castShadow, castMicroShadow, 'Fern stems should respect the biome micro-flora shadow LOD flag.');
 assert(
-  leaflets.every((leaflet) => leaflet.castShadow === castMicroShadow),
+  leaflets.castShadow === castMicroShadow,
   'Fern leaflets should respect the biome micro-flora shadow LOD flag.'
 );
+
+const { disposeGroup } = await import('../src/state.js');
+let released = 0;
+leaflets.addEventListener('dispose', () => released++);
+disposeGroup(fernGroup, { skip: new Set([leaflets.geometry, leaflets.material]) });
+assert.equal(released, 1, 'Release instance buffers even when pooled resources survive.');
 
 // Same shadow-LOD contract for dandylion and berrybush, which share the
 // helper with fern.

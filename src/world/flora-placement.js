@@ -9,6 +9,7 @@ import {
   CANOPY_SPACING_PAD,
 } from "../world-constants.js";
 import { FLORA_BUILDERS } from "../flora.js";
+import { cloneGiantFloraMaterial } from "../flora/_shared.js";
 import { makeWillOWisp } from "../fauna.js";
 import { makeFlySwarm } from "../environment.js";
 import { LOWFX, LOWFX_DENSITY } from "../lowfx.js";
@@ -535,7 +536,7 @@ export async function placeFloraAndGroundCover({
           f.traverse((child) => {
             if (child.isMesh && child.material) {
               const prev = child.material.onBeforeCompile;
-              child.material = child.material.clone();
+              child.material = cloneGiantFloraMaterial(child);
               child.material.onBeforeCompile = (shader) => {
                 prev(shader);
                 if (shader.uniforms.uWindStrength) shader.uniforms.uWindStrength.value = 0;

@@ -9,6 +9,7 @@
 // regen — pooled handles are disposed when the previous world's group is
 // torn down, so a stale get() would return disposed objects.
 import * as THREE from "three";
+import { mergeAttributes } from "three/addons/utils/BufferGeometryUtils.js";
 import { state, disposePoolResources } from "../state.js";
 import { jitterGeo, TRUNK } from "../util.js";
 import { BLOOM_LAYER } from "../postfx.js";
@@ -17,6 +18,47 @@ import {
   makeMushroomCapPBRMaterial,
   makeMushroomUndersideMaterial,
 } from "../pbr.js";
+
+/** Three draws four seeded random numbers for every skipped mesh, material or geometry UUID.
+ * @param {number} count
+ */
+export function skipFloraUUIDs(count) {
+  for (let i = 0; i < count * 4; i++) Math.random();
+}
+
+/**
+ * Giant promotion cloned one material per spot before spots were batched.
+ * @param {THREE.Mesh} mesh
+ * @returns {THREE.Material}
+ */
+export function cloneGiantFloraMaterial(mesh) {
+  if (mesh.userData.spotCount) skipFloraUUIDs(mesh.userData.spotCount - 1);
+  return mesh.material.clone();
+}
+
+/**
+ * Join indexed, unpooled parts already in group space. Reuse the first
+ * geometry because constructing another UUID shifts every downstream seed roll.
+ * @param {THREE.BufferGeometry[]} parts
+ * @returns {THREE.BufferGeometry}
+ */
+export function joinFloraParts(parts) {
+  const first = parts[0];
+  const indices = [];
+  let offset = 0;
+  for (const part of parts) {
+    for (const index of part.index.array) indices.push(index + offset);
+    offset += part.attributes.position.count;
+  }
+  first.setIndex(indices);
+  for (const name of Object.keys(first.attributes)) {
+    first.setAttribute(name, mergeAttributes(parts.map(part => part.attributes[name])));
+  }
+  first.clearGroups();
+  first.computeBoundingSphere();
+  for (let i = 1; i < parts.length; i++) parts[i].dispose();
+  return first;
+}
 
 // Cactus needles. Each spine is a real little cone mesh sitting on the
 // capsule's surface, oriented along the outward normal — the shell-fur
@@ -350,6 +392,7 @@ export function applySporeDrift(material, strength = 0.035) {
  * @returns {THREE.Material} the same `material`, for chaining.
  */
 export function applyBalloonPuffWisps(material, strength = 0.34) {
+  material.defines.WIND_LOCAL_HEIGHT = "aPuffLocal.y";
   const prev = material.onBeforeCompile;
   material.onBeforeCompile = (shader) => {
     if (prev) prev(shader);
@@ -361,12 +404,13 @@ export function applyBalloonPuffWisps(material, strength = 0.34) {
       .replace(
         "#include <common>",
         `#include <common>
+        attribute vec3 aPuffLocal;
         varying vec3 vBalloonLocalPos;`
       )
       .replace(
         "#include <begin_vertex>",
         `#include <begin_vertex>
-        vBalloonLocalPos = position;`
+        vBalloonLocalPos = aPuffLocal;`
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -385,7 +429,8 @@ export function applyBalloonPuffWisps(material, strength = 0.34) {
         "#include <color_fragment>",
         `#include <color_fragment>
         {
-          float angle = atan(vBalloonLocalPos.z, vBalloonLocalPos.x);
+          float lightSide = smoothstep(-0.35, 0.32, vBalloonLocalPos.y);
+          diffuseColor.rgb *= mix(vec3(0.79, 0.84, 0.97), vec3(1.04, 1.02, 0.99), lightSide);
           float radius = length(vBalloonLocalPos.xz);
           float shell = smoothstep(0.015, 0.22, radius) * (1.0 - smoothstep(0.58, 0.76, radius));
           float drift = uBalloonWispTime * 0.46;

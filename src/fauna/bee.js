@@ -31,8 +31,40 @@ export function makeSwarm() {
   };
 }
 
+/** @returns {THREE.BufferGeometry} */
+function honeyBands() {
+  const geometry = new THREE.SphereGeometry(1, 7, 7);
+  const colors = [];
+  const bands = [0x382535, 0x442637, 0xffbf34, 0xffda59, 0x3e2937, 0x3e2937, 0xffb638, 0x784033];
+  for (const band of bands) {
+    const color = new THREE.Color(band);
+    for (let i = 0; i <= 7; i++) colors.push(color.r, color.g, color.b);
+  }
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  return geometry.rotateX(Math.PI / 2);
+}
+
+/** @returns {THREE.BufferGeometry} */
+function beeWing() {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute([
+    0.07, 0.006, 0.003, 0.008, 0, 0, 0.05, 0, 0.024,
+    0.094, 0, 0.032, 0.12, 0, 0.022, 0.13, 0, -0.002,
+    0.114, 0, -0.029, 0.081, 0, -0.036, 0.039, 0, -0.021,
+  ], 3));
+  const colors = [];
+  for (const tint of [0xffffff, 0x8cc2df, 0xd1f6ff, 0xfff9e4, 0xfff9e4,
+    0xb9edff, 0x91c3e7, 0xa3d9ed, 0x8cc2df]) {
+    colors.push(...new THREE.Color(tint).toArray());
+  }
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex([0,1,2, 0,2,3, 0,3,4, 0,4,5, 0,5,6, 0,6,7, 0,7,8, 0,8,1]);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 /**
- * Build one bee entity (body, stripe, two wings) and register it with `swarm`.
+ * Build a striped bee with two wings and register it with its swarm.
  *
  * @param {Object} swarm - a swarm object from `makeSwarm()`; the bee is pushed
  *   onto `swarm.members` and steers toward `swarm.target`.
@@ -48,50 +80,39 @@ export function makeBee(swarm, biome) {
     variant: "bee",
     biomeId: biome.id,
   });
-  // tiny dark body (slightly smaller than a butterfly)
   const body = new THREE.Mesh(
-    new THREE.IcosahedronGeometry(0.035, 0),
-    new THREE.MeshStandardMaterial({
-      color: 0x141414,
-      flatShading: true,
-      roughness: 0.5,
-    })
+    honeyBands(),
+    new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.55 })
   );
-  body.scale.set(0.85, 0.85, 1.6);
+  body.scale.set(0.031, 0.031, 0.046);
+  body.position.z = -0.009;
   body.castShadow = true;
   group.add(body);
 
-  // a single yellow stripe band — small flat ring around the body
-  const stripe = new THREE.Mesh(
-    new THREE.IcosahedronGeometry(0.034, 0),
-    new THREE.MeshStandardMaterial({
-      color: 0xffd13b,
-      flatShading: true,
-      roughness: 0.45,
-    })
+  const head = new THREE.Mesh(
+    new THREE.IcosahedronGeometry(0.023, 0),
+    new THREE.MeshStandardMaterial({ color: 0x392538, flatShading: true, roughness: 0.38 })
   );
-  stripe.scale.set(0.92, 0.92, 0.45);
-  stripe.position.z = -0.005;
-  group.add(stripe);
+  head.position.set(0, 0.002, 0.033);
+  group.add(head);
 
-  // two tiny clear-ish wings — single pair, no fore/hind split
   const wingMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+    vertexColors: true,
     transparent: true,
-    opacity: 0.55,
+    opacity: 0.72,
     flatShading: true,
     roughness: 0.2,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
   });
-  const wingGeo = new THREE.IcosahedronGeometry(0.07, 1);
-  wingGeo.scale(1.0, 0.04, 0.55);
+  const wingGeo = beeWing();
   const wings = [];
   for (const side of [-1, 1]) {
     const pivot = new THREE.Group();
     pivot.position.set(0, 0.02, 0.01);
     group.add(pivot);
     const w = new THREE.Mesh(wingGeo, wingMat);
-    w.position.set(side * 0.06, 0, 0);
+    w.scale.x = side;
     pivot.add(w);
     wings.push({ pivot, side });
   }

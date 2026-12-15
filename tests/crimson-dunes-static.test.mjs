@@ -98,7 +98,7 @@ assert(
 
 assert(
   environmentSource.includes('sand: 3120')
-    && environmentSource.includes('PARTICLE_KIND == 11')
+    && environmentSource.includes('vLife = fract(uTime * 0.5 + aSeed * 0.013);')
     && environmentSource.includes('windBand')
     && environmentSource.includes('groundY + 0.08')
     && environmentSource.includes('if (length(c) > 0.34) discard;')
@@ -156,10 +156,8 @@ assert(
   'Ashen cinder particles should use HDR color energy so bloom is visibly effective.'
 );
 assert(
-  environmentSource.includes('const cinderLifeRate = 0.16')
-    && environmentSource.includes('} else if (kind === "cinder") {')
-    && environmentSource.includes('lifes[i] = Math.min(1, (lifes[i] ?? 0) + dt * cinderLifeRate);')
-    && !environmentSource.includes('kind === "ember" || kind === "spark" || kind === "cinder"'),
+  environmentSource.includes('#if PARTICLE_KIND == 12\n    vLife = fract(aLife + uAge * 0.16);')
+    && environmentSource.includes('#elif PARTICLE_KIND == 4 || PARTICLE_KIND == 9\n    vLife = fract(aLife + uAge * 0.6);'),
   'Ashen cinders should use a slower, separate lifetime rate so they have time to drift.'
 );
 

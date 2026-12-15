@@ -66,14 +66,7 @@ const CREATURE_VARIANTS = [
       for (let i = 0; i < 30; i++) {
         const c = makeCreature(biome, opts);
         if (c.flies) return c;
-        // dispose the rejected creature's geometry to avoid leaks
-        c.group.traverse((o) => {
-          if (o.geometry) o.geometry.dispose();
-          if (o.material) {
-            if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
-            else o.material.dispose();
-          }
-        });
+        disposeObject(c.group);
       }
       return makeCreature(biome, opts);
     } },
@@ -588,6 +581,7 @@ function scheduleAutoScreenshot(renderer = _inspectRenderer) {
 
 function disposeObject(o) {
   o.traverse((child) => {
+    if (child.isInstancedMesh) child.dispose();
     if (child.geometry) child.geometry.dispose();
     if (child.material) {
       if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());

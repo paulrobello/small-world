@@ -7,7 +7,7 @@ import {
   makeMushroomCapPBRMaterial,
   makeMushroomUndersideMaterial,
 } from "../pbr.js";
-import { pooled, getFlyerNestPalette, makeMushroomStemGeometry, makeMushroomUndersideGeometry, enableMushroomCapShadowUnderside, addGroveMushroomFamily } from "./_shared.js";
+import { pooled, getFlyerNestPalette, makeMushroomStemGeometry, makeMushroomUndersideGeometry, enableMushroomCapShadowUnderside, addGroveMushroomFamily, skipFloraUUIDs, joinFloraParts } from "./_shared.js";
 
 /**
  * Builds a woven bird's-nest structure — a bowl + twig ring + radial twigs — that
@@ -275,6 +275,8 @@ export function bigmushroom(biome) {
     const tmpQuat = new THREE.Quaternion();
     const tmpMat = new THREE.Matrix4();
     const placedSpots = []; // {x, z, r} to enforce minimum separation
+    const spotParts = [];
+    let spotBatch;
     for (let i = 0; i < spots; i++) {
       // Try to find a non-overlapping position
       let x, z, r, attempts = 0;
@@ -293,7 +295,7 @@ export function bigmushroom(biome) {
       const yLocal = Math.sqrt(Math.max(0, capA2 - r * r)) * capSY;
       const n = new THREE.Vector3(x / capA2, yLocal / capB2, z / capA2).normalize();
       const sink = 0.02;
-      const spotGeo = new THREE.SphereGeometry(spotRadius, 20, 12);
+      const spotGeo = new THREE.SphereGeometry(spotRadius, 14, 8);
       spotGeo.scale(1, 0.35, 1);
       tmpQuat.setFromUnitVectors(up, n);
       tmpMat.makeRotationFromQuaternion(tmpQuat);
@@ -304,13 +306,26 @@ export function bigmushroom(biome) {
         (Math.random() - 0.5) * 0.12,
         (Math.random() - 0.5) * 0.08
       );
-      const spotMat = applyWindSway(
-        new THREE.MeshStandardMaterial({ color: spotColor, roughness: 0.9 }),
-        BIG_WIND
-      );
-      const spot = new THREE.Mesh(spotGeo, spotMat);
-      g.add(spot);
+      const colors = new THREE.BufferAttribute(new Float32Array(spotGeo.attributes.position.count * 3), 3);
+      for (let j = 0; j < colors.count; j++) {
+        const edge = 1 - Math.max(0, spotGeo.attributes.uv.getY(j) * 2 - 1);
+        colors.setXYZ(j, spotColor.r, spotColor.g * (1 - edge * 0.09), spotColor.b * (1 - edge * 0.19));
+      }
+      spotGeo.setAttribute("color", colors);
+      spotParts.push(spotGeo);
+      if (i === 0) {
+        const spotMat = applyWindSway(
+          new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }),
+          BIG_WIND
+        );
+        spotBatch = new THREE.Mesh(spotGeo, spotMat);
+        spotBatch.userData.spotCount = spots;
+      } else {
+        skipFloraUUIDs(2);
+      }
     }
+    spotBatch.geometry = joinFloraParts(spotParts);
+    g.add(spotBatch);
     addGroveMushroomFamily(g, biome, { radius: 1.15, count: 4, capY: stemH });
     return g;
 }
@@ -352,36 +367,45 @@ export function fairyring(biome) {
     const undersideMat = makeMushroomUndersideMaterial();
     const capBaseColor = new THREE.Color(biome.accent).lerp(new THREE.Color("#b85f2a"), 0.18);
     const mushrooms = 10 + Math.floor(Math.random() * 4);
+    const matrix = new THREE.Matrix4();
+    let stems, caps, undersides;
     for (let i = 0; i < mushrooms; i++) {
       const a = (i / mushrooms) * Math.PI * 2 + (Math.random() - 0.5) * 0.18;
       const r = 0.9 + (Math.random() - 0.5) * 0.16;
       const scale = 0.75 + Math.random() * 0.55;
       const x = Math.cos(a) * r;
       const z = Math.sin(a) * r;
-      const stem = new THREE.Mesh(stemGeo, stemMat);
-      stem.position.set(x, 0, z);
-      stem.scale.setScalar(scale);
-      stem.castShadow = true;
-      g.add(stem);
+      if (i === 0) {
+        stems = new THREE.InstancedMesh(stemGeo, stemMat, mushrooms);
+        stems.castShadow = true;
+        g.add(stems);
+      } else {
+        skipFloraUUIDs(1);
+      }
+      matrix.makeScale(scale, scale, scale).setPosition(x, 0, z);
+      stems.setMatrixAt(i, matrix);
       const capColor = capBaseColor.clone().offsetHSL(
         (Math.random() - 0.5) * 0.06,
         (Math.random() - 0.5) * 0.15,
         (Math.random() - 0.5) * 0.10
       );
-      const cap = new THREE.Mesh(capGeo, enableMushroomCapShadowUnderside(makeMushroomCapPBRMaterial({
-        color: capColor,
-        roughness: 0.68,
-      })));
-      cap.position.set(x, 0, z);
-      cap.rotation.y = a + Math.PI / 2;
-      cap.scale.setScalar(scale);
-      cap.castShadow = true;
-      g.add(cap);
-      const underside = new THREE.Mesh(undersideGeo, undersideMat);
-      underside.position.set(x, 0, z);
-      underside.rotation.y = cap.rotation.y;
-      underside.scale.setScalar(scale);
-      g.add(underside);
+      if (i === 0) {
+        const capMat = enableMushroomCapShadowUnderside(makeMushroomCapPBRMaterial({
+          color: capBaseColor,
+          roughness: 0.68,
+        }));
+        capMat.color.set(0xffffff);
+        caps = new THREE.InstancedMesh(capGeo, capMat, mushrooms);
+        caps.castShadow = true;
+        undersides = new THREE.InstancedMesh(undersideGeo, undersideMat, mushrooms);
+        g.add(caps, undersides);
+      } else {
+        skipFloraUUIDs(3);
+      }
+      matrix.makeRotationY(a + Math.PI / 2).scale(new THREE.Vector3(scale, scale, scale)).setPosition(x, 0, z);
+      caps.setMatrixAt(i, matrix);
+      caps.setColorAt(i, capColor);
+      undersides.setMatrixAt(i, matrix);
     }
 
     // Will-o-wisps replace the old static spores.

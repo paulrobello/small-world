@@ -1,9 +1,10 @@
 import * as THREE from "three";
 import { lowfxScale as _lowfxScale } from "./_shared.js";
+import { replaceOrWarn } from "../util.js";
 
 // ─── dirt puffs (burrower emerge/sink bursts) ───
 //
-// Each puff is a small Points cloud of ~12 brown specks that fly outward,
+// Each puff is a small Points cloud of brown specks that fly outward,
 // fall under "gravity," and fade out. Self-contained — the world manager
 // adds them to the scene at spawn; stepDirtPuffs removes them at expiry.
 const PUFF_PARTICLES = 24;
@@ -56,7 +57,7 @@ export function makeDirtPuff(x, y, z, baseColor) {
  * @param {number} dt - elapsed time in seconds since the last call.
  */
 export function stepDirtPuffs(puffs, dt) {
-  if (!puffs || !puffs.length) return;
+  if (!puffs || !puffs.length || dt === 0) return;
   for (let p = puffs.length - 1; p >= 0; p--) {
     const puff = puffs[p];
     const d = puff.userData;
@@ -149,7 +150,7 @@ export function makeDustKick(x, y, z, baseColor, opts = {}) {
  * @param {number} dt - elapsed time in seconds since the last call.
  */
 export function stepDustKicks(kicks, dt) {
-  if (!kicks || !kicks.length) return;
+  if (!kicks || !kicks.length || dt === 0) return;
   for (let p = kicks.length - 1; p >= 0; p--) {
     const kick = kicks[p];
     const d = kick.userData;
@@ -193,7 +194,7 @@ const FLY_COUNT = 9;
  * @param {number} centerX - world-space orbit center X.
  * @param {number} centerY - world-space orbit center Y.
  * @param {number} centerZ - world-space orbit center Z.
- * @returns {THREE.Points} the swarm, with `userData = { centerX, centerY, centerZ, seeds, count }`.
+ * @returns {THREE.Points} the swarm, with `userData = { centerX, centerY, centerZ, seeds, count, time }`.
  */
 export function makeFlySwarm(centerX, centerY, centerZ) {
   const count = _lowfxScale(FLY_COUNT);
@@ -206,19 +207,44 @@ export function makeFlySwarm(centerX, centerY, centerZ) {
     seeds[i] = Math.random() * 100;
   }
   const geo = new THREE.BufferGeometry();
-  const posAttr = new THREE.BufferAttribute(positions, 3);
-  posAttr.setUsage(THREE.DynamicDrawUsage);
-  geo.setAttribute("position", posAttr);
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("aSeed", new THREE.BufferAttribute(seeds, 1));
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(centerX, centerY, centerZ), 0.19);
   const mat = new THREE.PointsMaterial({
     color: 0x141014,
-    size: 0.07,
+    size: 0.09,
     transparent: true,
     opacity: 0.92,
     depthWrite: false,
     sizeAttenuation: true,
   });
+  const time = { value: 0 };
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSwarmTime = time;
+    shader.vertexShader = `
+      attribute float aSeed;
+      uniform float uSwarmTime;
+    ` + replaceOrWarn(shader.vertexShader, "#include <begin_vertex>", `
+      float t = uSwarmTime;
+      float s = aSeed;
+      float r = 0.08 + 0.045 * sin(t * 1.7 + s * 1.1);
+      float ang = t * (1.5 + fract(s) * 0.9) + s * 4.1;
+      vec3 transformed = position + vec3(
+        cos(ang) * r + sin(t * 6.0 + s * 3.3) * 0.018,
+        sin(t * 2.2 + s * 1.7) * 0.055 + sin(t * 5.5 + s * 2.0) * 0.015,
+        sin(ang) * r + cos(t * 5.6 + s * 3.0) * 0.018
+      );
+    `, "fly swarm orbit");
+    shader.fragmentShader = replaceOrWarn(shader.fragmentShader, "#include <map_particle_fragment>", `
+      vec2 c = gl_PointCoord - 0.5;
+      float body = 1.0 - smoothstep(0.20, 0.36, length(c * vec2(1.25, 0.85)));
+      float wings = 1.0 - smoothstep(0.10, 0.19, length(vec2(abs(c.x) - 0.28, c.y + 0.11)));
+      diffuseColor.rgb = mix(vec3(0.74, 0.67, 0.53), diffuseColor.rgb, body);
+      diffuseColor.a *= max(body, wings * 0.55);
+    `, "fly swarm silhouette");
+  };
   const points = new THREE.Points(geo, mat);
-  points.userData = { centerX, centerY, centerZ, seeds, count };
+  points.userData = { centerX, centerY, centerZ, seeds, count, time };
   return points;
 }
 
@@ -231,22 +257,5 @@ export function makeFlySwarm(centerX, centerY, centerZ) {
  */
 export function stepFlySwarms(swarms, t) {
   if (!swarms || !swarms.length) return;
-  for (const sw of swarms) {
-    const { centerX, centerY, centerZ, seeds, count } = sw.userData;
-    const pos = sw.geometry.attributes.position.array;
-    for (let i = 0; i < count; i++) {
-      const s = seeds[i];
-      // Tight, irregular orbit: a slow circular sweep plus a faster jitter
-      // so individual flies dart and pause rather than glide.
-      const r = 0.08 + 0.045 * Math.sin(t * 1.7 + s * 1.1);
-      const ang = t * (1.5 + (s % 1) * 0.9) + s * 4.1;
-      const dx = Math.cos(ang) * r + Math.sin(t * 6.0 + s * 3.3) * 0.018;
-      const dy = Math.sin(t * 2.2 + s * 1.7) * 0.055 + Math.sin(t * 5.5 + s * 2.0) * 0.015;
-      const dz = Math.sin(ang) * r + Math.cos(t * 5.6 + s * 3.0) * 0.018;
-      pos[i * 3 + 0] = centerX + dx;
-      pos[i * 3 + 1] = centerY + dy;
-      pos[i * 3 + 2] = centerZ + dz;
-    }
-    sw.geometry.attributes.position.needsUpdate = true;
-  }
+  for (const sw of swarms) sw.userData.time.value = t;
 }

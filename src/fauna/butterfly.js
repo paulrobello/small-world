@@ -9,6 +9,64 @@ import {
   orientToVelocity,
 } from "./shared.js";
 
+// Wing outlines in the hinge's XZ plane, from the root around the outer edge.
+const FOREWING = [
+  [0.009, 0.01], [0.068, 0.088], [0.163, 0.16], [0.229, 0.183],
+  [0.262, 0.17], [0.28, 0.134], [0.267, 0.084], [0.247, 0.061],
+  [0.252, 0.04], [0.233, 0.003], [0.19, -0.015], [0.014, -0.049],
+];
+const HINDWING = [
+  [0.01, 0.044], [0.155, 0.075], [0.186, 0.055], [0.199, 0.014],
+  [0.18, -0.033], [0.184, -0.057], [0.165, -0.092], [0.131, -0.103],
+  [0.113, -0.131], [0.073, -0.14], [0.035, -0.112], [0.01, -0.032],
+];
+
+/**
+ * @param {number[][]} outline
+ * @param {number} cx
+ * @param {number} cz
+ * @param {THREE.ColorRepresentation} color
+ * @returns {THREE.BufferGeometry}
+ */
+function paintedWing(outline, cx, cz, color) {
+  const positions = [cx, 0.014, cz];
+  const pigment = new THREE.Color(color);
+  const cream = new THREE.Color(0xfff3c9);
+  const ink = new THREE.Color(0x402e49);
+  const colors = pigment.clone().lerp(cream, 0.26).toArray();
+  const indices = [];
+  for (let i = 0; i < outline.length; i++) {
+    const [x, z] = outline[i];
+    const ix = cx + (x - cx) * 0.81;
+    const iz = cz + (z - cz) * 0.81;
+    // Split the color seam so the ink stays crisp against the petal gradient.
+    positions.push(ix, 0.003, iz, ix, 0.003, iz, x, 0, z);
+    colors.push(pigment.r, pigment.g, pigment.b, ink.r, ink.g, ink.b, ink.r, ink.g, ink.b);
+  }
+  for (let i = 0; i < outline.length; i++) {
+    const a = 1 + 3 * i;
+    const b = 1 + 3 * ((i + 1) % outline.length);
+    indices.push(0, a, b);
+    if (i === 3 || i === 5 || i === 8) {
+      const [x, z] = outline[i];
+      const [nx, nz] = outline[i + 1];
+      const point = positions.length / 3;
+      positions.push(cx + ((x + nx) / 2 - cx) * 0.905, 0.0015, cz + ((z + nz) / 2 - cz) * 0.905);
+      colors.push(...cream.toArray());
+      indices.push(a + 1, a + 2, point, a + 2, b + 2, point,
+        b + 2, b + 1, point, b + 1, a + 1, point);
+    } else {
+      indices.push(a + 1, a + 2, b + 2, a + 1, b + 2, b + 1);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Butterflies — small bright fliers that flutter between flowers
 // ─────────────────────────────────────────────────────────────────────────────
@@ -49,24 +107,16 @@ export function makeButterfly(palette, biome) {
   body.castShadow = true;
   group.add(body);
 
-  // wing materials — two-tone (front + back wing pairs)
   const wingMat1 = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(c1),
+    vertexColors: true,
     flatShading: true,
     roughness: 0.45,
     side: THREE.DoubleSide,
   });
-  const wingMat2 = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(c2),
-    flatShading: true,
-    roughness: 0.45,
-    side: THREE.DoubleSide,
-  });
-
-  const frontGeo = new THREE.IcosahedronGeometry(0.13, 1);
-  frontGeo.scale(1.0, 0.05, 1.25);
-  const backGeo = new THREE.IcosahedronGeometry(0.09, 1);
-  backGeo.scale(1.0, 0.05, 1.0);
+  const wingMat2 = wingMat1.clone();
+  wingMat2.roughness = 0.65;
+  const frontGeo = paintedWing(FOREWING, 0.125, 0.045, c1);
+  const backGeo = paintedWing(HINDWING, 0.094, -0.033, c2);
 
   const wings = [];
   // front (forewing) pair — larger, on the +Z (motion-forward) side
@@ -75,7 +125,7 @@ export function makeButterfly(palette, biome) {
     pivot.position.set(0, 0.01, 0.04);
     group.add(pivot);
     const w = new THREE.Mesh(frontGeo, wingMat1);
-    w.position.set(side * 0.15, 0, 0.04);
+    w.scale.x = side;
     w.castShadow = true;
     pivot.add(w);
     wings.push({ pivot, side, isBack: false });
@@ -86,7 +136,7 @@ export function makeButterfly(palette, biome) {
     pivot.position.set(0, 0.005, -0.04);
     group.add(pivot);
     const w = new THREE.Mesh(backGeo, wingMat2);
-    w.position.set(side * 0.10, 0, -0.05);
+    w.scale.x = side;
     w.castShadow = true;
     pivot.add(w);
     wings.push({ pivot, side, isBack: true });

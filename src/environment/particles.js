@@ -85,25 +85,38 @@ attribute float aSeed;
 attribute float aLife;
 varying float vLife;
 varying float vSeed;
+varying vec2 vAxis;
 uniform float uTime;
+uniform float uAge;
 uniform float uPixelRatio;
 uniform float uBaseSize;
 void main() {
   vLife = aLife;
   vSeed = aSeed;
-  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vec3 p = position;
   float size = uBaseSize;
-  #if PARTICLE_KIND == 11
-    size *= (0.80 + 1.80 * fract(aSeed * 11.317)) * (0.82 + 0.18 * sin(aLife * 6.2831));
-  #elif PARTICLE_KIND == 12
-    size *= (0.45 + 1.35 * fract(aSeed * 17.173)) * (1.0 - aLife * 0.7);
+  #if PARTICLE_KIND == 12
+    vLife = fract(aLife + uAge * 0.16);
+    size *= (0.45 + 1.35 * fract(aSeed * 17.173)) * (1.0 - vLife * 0.7);
   #elif PARTICLE_KIND == 4 || PARTICLE_KIND == 9
-    size *= 1.0 - aLife * 0.7;
+    vLife = fract(aLife + uAge * 0.6);
+    size *= 1.0 - vLife * 0.7;
   #elif PARTICLE_KIND == 2
-    size *= 0.7 + 0.3 * fract(aSeed);
+    // Integrate the two drift velocities from the seeded spawn point.
+    p.x += (cos(aSeed) - cos(uAge * 0.6 + aSeed)) * (0.1 / 0.6);
+    p.z += (sin(uAge * 0.5 + aSeed) - sin(aSeed)) * 0.2;
+    p.y = mod(p.y + 2.0 - (0.6 + fract(aSeed) * 0.6) * uAge, 16.0) - 2.0;
+    size *= 0.58 + 0.65 * aLife;
+  #elif PARTICLE_KIND == 6 || PARTICLE_KIND == 8
+    float tilt = aSeed + 0.85 * sin(uAge * 1.6 + aSeed);
+    vAxis = vec2(cos(tilt), sin(tilt));
+    size *= 0.8 + 0.45 * aLife;
+  #elif PARTICLE_KIND == 7 || PARTICLE_KIND == 10
+    size *= 0.75 + 0.5 * aLife;
   #endif
+  vec4 mv = modelViewMatrix * vec4(p, 1.0);
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = size * uPixelRatio * (300.0 / max(0.001, -mv.z));
+  gl_PointSize = min(36.0, size * (300.0 / max(0.001, -mv.z))) * uPixelRatio;
 }
 `;
 
@@ -115,27 +128,50 @@ uniform float uOpacity;
 uniform float uTime;
 varying float vLife;
 varying float vSeed;
+varying vec2 vAxis;
 void main() {
   vec2 c = gl_PointCoord - 0.5;
   float d = length(c);
+  vec3 col = uColor;
   #if PARTICLE_KIND == 10
-    float a = smoothstep(0.5, 0.0, abs(c.x) * 2.0) * smoothstep(0.5, 0.0, abs(c.y));
-  #elif PARTICLE_KIND == 11
-    // broader low dune streaks: wide along wind, narrow vertically
-    float a = smoothstep(0.5, 0.0, abs(c.x)) * smoothstep(0.5, 0.0, abs(c.y) * 2.0);
-    a *= 0.72 + 0.28 * sin(vLife * 6.2831 + vSeed);
+    float width = max(0.068, fwidth(c.x) * 0.72);
+    float a = (1.0 - smoothstep(0.0, width, abs(c.x + c.y * 0.08)))
+      * (1.0 - smoothstep(0.31, 0.5, abs(c.y))) * (0.68 + 0.62 * c.y);
+  #elif PARTICLE_KIND == 2
+    float a = 0.62 * (1.0 - smoothstep(0.13, 0.31, d))
+            + 0.38 * (1.0 - smoothstep(0.15, 0.50, d));
+  #elif PARTICLE_KIND == 7
+    float rim = 1.0 - smoothstep(0.0, 0.09, abs(d - 0.37));
+    float glint = 1.0 - smoothstep(0.03, 0.13, length(c + vec2(0.18, 0.20)));
+    float a = 0.18 * (1.0 - smoothstep(0.32, 0.45, d)) + 0.65 * rim + glint;
+    col = mix(col, vec3(1.0), 0.42 * rim + 0.85 * glint);
+  #elif PARTICLE_KIND == 6 || PARTICLE_KIND == 8
+    vec2 q = vec2(dot(c, vAxis), dot(c, vec2(-vAxis.y, vAxis.x)));
+    q.y += q.x * q.x * 0.30 - 0.03;
+    #if PARTICLE_KIND == 6
+      float width = 0.14 * (1.0 - 4.4 * q.x * q.x);
+      float notch = abs(q.x - abs(q.y) * 0.65 + 0.12);
+      width -= 0.07 * (1.0 - smoothstep(0.0, 0.045, notch));
+      col = mix(uColor2, col, smoothstep(-0.12, 0.02, q.y));
+    #else
+      float width = 0.25 * (1.0 - 4.5 * q.x * q.x);
+    #endif
+    float edge = max(0.035, fwidth(c.x) * 0.5);
+    float a = 1.0 - smoothstep(-edge, edge, abs(q.y) - width);
+    col *= 0.85 + 0.15 * smoothstep(-0.03, 0.02, q.y) + 0.18 * vLife;
+  #elif PARTICLE_KIND == 3 || PARTICLE_KIND == 5
+    float core = 1.0 - smoothstep(0.05, 0.19, d);
+    float a = 0.75 * core + 0.25 * (1.0 - smoothstep(0.06, 0.5, d));
+    col = mix(col, vec3(1.0, 0.95, 0.76), core * 0.55);
   #elif PARTICLE_KIND == 12
     // horizontal streak — stretched in x, tight in y
-    float a = smoothstep(0.5, 0.0, abs(c.x)) * smoothstep(0.5, 0.0, abs(c.y) * 2.6);
+    float a = (1.0 - smoothstep(0.0, 0.5, abs(c.x))) * (1.0 - smoothstep(0.0, 0.5, abs(c.y) * 2.6));
     // gust pulse: vary alpha by life so individual grains breathe
     a *= 0.55 + 0.45 * sin(vLife * 6.2831);
   #else
-    float a = smoothstep(0.5, 0.0, d);
+    float a = 1.0 - smoothstep(0.0, 0.5, d);
   #endif
-  vec3 col = uColor;
-  #if PARTICLE_KIND == 11
-    col = mix(uColor, uColor2, vLife * 0.45);
-  #elif PARTICLE_KIND == 4 || PARTICLE_KIND == 9 || PARTICLE_KIND == 12
+  #if PARTICLE_KIND == 4 || PARTICLE_KIND == 9 || PARTICLE_KIND == 12
     col = mix(uColor, uColor2, vLife);
     a *= 1.0 - vLife;
   #elif PARTICLE_KIND == 3
@@ -151,13 +187,13 @@ void main() {
 
 const _sandParticleVS = `
 attribute float aSeed;
-attribute float aLife;
+uniform float uTime;
 varying float vLife;
 varying float vSeed;
 uniform float uPixelRatio;
 uniform float uBaseSize;
 void main() {
-  vLife = aLife;
+  vLife = fract(uTime * 0.5 + aSeed * 0.013);
   vSeed = aSeed;
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
@@ -228,10 +264,7 @@ export function makeParticles(biome) {
   const geo = new THREE.BufferGeometry();
   const posAttr = new THREE.BufferAttribute(positions, 3);
   const lifeAttr = new THREE.BufferAttribute(lifes, 1);
-  // position + aLife are rewritten every frame in stepParticles — declare
-  // streaming usage so the driver picks the right upload path immediately.
-  posAttr.setUsage(THREE.DynamicDrawUsage);
-  lifeAttr.setUsage(THREE.DynamicDrawUsage);
+  if (kind !== "snow") posAttr.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute("position", posAttr);
   geo.setAttribute("aSeed", new THREE.BufferAttribute(seeds, 1));
   geo.setAttribute("aLife", lifeAttr);
@@ -247,16 +280,17 @@ export function makeParticles(biome) {
   // Ember/spark/cinder fade toward a smokier secondary colour over life.
   const color2Map = {
     sand: "#edbd72", ember: "#3a2018", spark: "#fff2b3", cinder: "#4a2018",
+    feather: biome.accent,
   };
   const sizeMap = {
-    firefly: 0.16,
-    snow: 0.16,
-    lichenmote: 0.12,
-    feather: 0.18,
-    bubble: 0.13,
-    leaf: 0.16,
+    firefly: 0.35,
+    snow: 0.25,
+    lichenmote: 0.21,
+    feather: 0.36,
+    bubble: 0.29,
+    leaf: 0.34,
     spark: 0.08,
-    rain: 0.06,
+    rain: 0.46,
     pollen: 0.08,
     dust: 0.09,
     ember: 0.12,
@@ -277,6 +311,7 @@ export function makeParticles(biome) {
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
+      uAge: { value: 0 },
       uPixelRatio: { value: pixelRatio },
       uBaseSize: { value: sizeMap[kind] ?? 0.07 },
       uColor: { value: new THREE.Color(colorMap[kind]).multiplyScalar(cinderBloomBoost) },
@@ -293,6 +328,11 @@ export function makeParticles(biome) {
   });
 
   const points = new THREE.Points(geo, mat);
+  if (kind === "snow") {
+    // Vertex motion can carry flakes beyond their static spawn bounds.
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 6, 0),
+      Math.hypot(state.ISLAND_RADIUS * 1.1 + 0.55, 8));
+  }
   points.userData = {
     kind,
     velocities,
@@ -313,14 +353,18 @@ export function makeParticles(biome) {
 /**
  * Advance one particle system's per-particle positions and life-cycle for
  * one frame, per its `userData.kind`-specific motion rule (drift, rise/fall,
- * wind sweep, wrap-around, etc.), and re-upload the position/`aLife` buffers.
+ * wind sweep, wrap-around, etc.). Life phases and snow motion use static
+ * spawn attributes and a clock that only advances during simulation.
  * @param {THREE.Points} points - a system returned by `makeParticles`.
  * @param {number} dt - elapsed time in seconds since the last call.
  * @param {number} t - total elapsed simulation time in seconds (drives shader `uTime` and per-kind oscillation).
  */
 export function stepParticles(points, dt, t) {
-  if (!points) return;
-  const { kind, seeds, lifes, count, heightGrid, fissureObstacles } = points.userData;
+  if (!points || dt === 0) return;
+  const { kind, seeds, count, heightGrid, fissureObstacles } = points.userData;
+  points.material.uniforms.uTime.value = t;
+  points.material.uniforms.uAge.value += dt;
+  if (kind === "snow") return;
   const pos = points.geometry.attributes.position.array;
 
   for (let i = 0; i < count; i++) {
@@ -328,12 +372,7 @@ export function stepParticles(points, dt, t) {
     let x = pos[ix], y = pos[ix + 1], z = pos[ix + 2];
     const s = seeds[i];
 
-    if (kind === "snow") {
-      y -= (0.6 + (s % 1) * 0.6) * dt;
-      x += Math.sin(t * 0.6 + s) * 0.1 * dt;
-      z += Math.cos(t * 0.5 + s) * 0.1 * dt;
-      if (y < -2) y = 14;
-    } else if (kind === "ember") {
+    if (kind === "ember") {
       y += (0.5 + (s % 1) * 0.5) * dt;
       x += Math.sin(t * 1.4 + s) * 0.2 * dt;
       z += Math.cos(t * 1.1 + s) * 0.2 * dt;
@@ -499,33 +538,4 @@ export function stepParticles(points, dt, t) {
   }
 
   points.geometry.attributes.position.needsUpdate = true;
-
-  // aLife — drives shader-side size/opacity ramps. Infinite-loop kinds use a
-  // (t * speed + seed) % 1 cycle; recycle kinds use real elapsed-life
-  // progress. We treat all kinds identically here (cheap one-pass loop).
-  for (let i = 0; i < count; i++) {
-    const s = seeds[i];
-    if (kind === "ember" || kind === "spark") {
-      lifes[i] = Math.min(1, (lifes[i] ?? 0) + dt * 0.6);
-      if (lifes[i] >= 1) lifes[i] = 0;
-    } else if (kind === "cinder") {
-      const cinderLifeRate = 0.16;
-      lifes[i] = Math.min(1, (lifes[i] ?? 0) + dt * cinderLifeRate);
-      if (lifes[i] >= 1) lifes[i] = 0;
-    } else if (kind === "firefly" || kind === "lichenmote") {
-      lifes[i] = (t * 0.3 + s * 0.01) % 1.0;
-    } else if (kind === "rain" || kind === "snow" || kind === "leaf" || kind === "feather" || kind === "bubble") {
-      // recycle handlers reset y; tie aLife to vertical position so it ramps
-      // back to 0 naturally when wrapped.
-      lifes[i] = Math.max(0, Math.min(1, 1 - (points.geometry.attributes.position.array[i * 3 + 1] / 14)));
-    } else {
-      lifes[i] = (t * 0.5 + s * 0.013) % 1.0;
-    }
-  }
-  points.geometry.attributes.aLife.needsUpdate = true;
-
-  // shader-side uTime
-  if (points.material.uniforms && points.material.uniforms.uTime) {
-    points.material.uniforms.uTime.value = t;
-  }
 }

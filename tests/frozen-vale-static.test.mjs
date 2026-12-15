@@ -37,7 +37,7 @@ assert(
   'snow particles should be denser than the previous 500 count.'
 );
 assert(
-  sizeMapBlock.includes('snow: 0.16'),
+  Number(/snow:\s*([0-9.]+)/.exec(sizeMapBlock)?.[1]) > 0.1,
   'snow particles should be larger than the previous 0.1 base size.'
 );
 assert(

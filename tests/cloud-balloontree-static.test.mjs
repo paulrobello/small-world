@@ -80,9 +80,7 @@ assert.equal(
   false,
   'cloud puff ambiance should not shift-click into unsupported cloudpuff inspect URLs that normalize to tree.'
 );
-// Build real balloontree groups and count the actual detail-puff/tether
-// meshes instead of grepping the builder's source text. Math.random is
-// pinned so the detail-puff count (8 + floor(random * 5)) is deterministic.
+// Pin the count to eight detail puffs, seven main puffs and five satellites.
 const originalRandom = Math.random;
 Math.random = () => 0;
 const cloudTree = withIsolatedFloraPool(() => FLORA_BUILDERS.balloontree(cloud));
@@ -92,15 +90,16 @@ Math.random = originalRandom;
 
 const isTether = (c) => c.geometry.type === 'CylinderGeometry' && c.geometry.parameters.radiusTop === 0.006 && c.geometry.parameters.radiusBottom === 0.004;
 const cloudTethers = cloudTree.children.filter(isTether);
-const detailPuffCandidates = cloudTree.children.filter((c) => c.geometry.type === 'IcosahedronGeometry');
-assert(
-  cloudTethers.length >= 8,
-  'cloud balloon trees should add extra small puff detail around the crown, tethered by strands from the trunk.'
-);
-assert(
-  detailPuffCandidates.length > cloudTethers.length,
-  'cloud balloon trees should render more puff meshes than tethers (crown + satellite + detail puffs).'
-);
+assert.equal(cloudTethers.length, 1);
+assert.equal(cloudTethers[0].count, 8, 'Each detail puff has its own strand.');
+const puffs = cloudTree.children.filter(c => c.geometry.attributes.aPuffLocal);
+const details = puffs.filter(c => c.material.transparent);
+assert.equal(details.length, 8, 'Translucent details remain individually sortable.');
+const solid = puffs.filter(c => !c.material.transparent);
+assert.equal(solid.length, 1, 'Opaque puffs share one draw.');
+assert.equal(solid[0].geometry.index.count, details[0].geometry.index.count * 13);
+assert.equal(solid[0].geometry.attributes.aPuffLocal.count, solid[0].geometry.attributes.position.count);
+assert(puffs.every(c => c.castShadow));
 assert.equal(
   desertTree.children.filter(isTether).length,
   0,

@@ -3,37 +3,45 @@ import { state } from "../state.js";
 import { BLOOM_LAYER } from "../postfx.js";
 import { buildCatalogSubject } from "../catalog.js";
 
-const WISP_GEO = new THREE.SphereGeometry(0.04, 8, 6);
+const WISP_GEO = new THREE.SphereGeometry(0.04, 7, 5);
+const orbPositions = WISP_GEO.getAttribute("position");
+const orbColors = [];
+const amber = new THREE.Color(0xff903c);
+for (let i = 0; i < orbPositions.count; i++) {
+  const y = orbPositions.getY(i);
+  const tip = Math.max(0, y / 0.04) ** 2;
+  orbPositions.setXYZ(i, orbPositions.getX(i) + tip * 0.012, y + tip * 0.022, orbPositions.getZ(i));
+  const tint = new THREE.Color(0xffecae).lerp(amber, Math.abs(y) / 0.04);
+  orbColors.push(...tint.multiplyScalar(2.4).toArray());
+}
+WISP_GEO.setAttribute("color", new THREE.Float32BufferAttribute(orbColors, 3));
 const WISP_COLOR = new THREE.Color("#ffc36b");
-const SPARKLE_GEO = new THREE.SphereGeometry(0.012, 4, 4);
+const SPARKLE_GEO = new THREE.OctahedronGeometry(0.012).scale(1, 1.55, 1);
 const TRAIL_MAX = 14;
 const TRAIL_LIFE = 0.9;
 const LIGHT_RANGE = 3.0;
 const LIGHT_INTENSITY = 1.2;
 
-// ── sparkle pool ──
-// Pre-allocated ring-buffer of meshes parented to state.world so they stay
-// at the world-space trail position after the wisp moves on.  Each sparkle
-// gets its own material clone for independent opacity fading.
-function makeSparklePool() {
-  const pool = [];
-  for (let i = 0; i < TRAIL_MAX; i++) {
-    const mat = new THREE.MeshStandardMaterial({
-      color: WISP_COLOR,
-      emissive: WISP_COLOR.clone().multiplyScalar(1.3),
-      emissiveIntensity: 0.9,
-      flatShading: true,
-      roughness: 0.4,
-      transparent: true,
-      opacity: 0.8,
-    });
-    const sp = new THREE.Mesh(SPARKLE_GEO, mat);
-    sp.visible = false;
-    sp.layers.enable(BLOOM_LAYER);
-    state.world.add(sp);
-    pool.push(sp);
-  }
-  return pool;
+const sparkleMatrix = new THREE.Matrix4();
+const sparkleColor = new THREE.Color();
+
+/** @returns {THREE.InstancedMesh} */
+function makeSparkleTrail() {
+  const material = new THREE.MeshBasicMaterial({
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const trail = new THREE.InstancedMesh(SPARKLE_GEO, material, TRAIL_MAX);
+  trail.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  trail.setColorAt(0, WISP_COLOR);
+  trail.instanceColor.setUsage(THREE.DynamicDrawUsage);
+  trail.count = 0;
+  trail.layers.enable(BLOOM_LAYER);
+  state.world.add(trail);
+  // Keep the seeded stream aligned with the former mesh and material per spark.
+  for (let i = 0; i < (TRAIL_MAX - 1) * 2 * 4; i++) Math.random();
+  return trail;
 }
 
 // ── factory ──
@@ -65,13 +73,8 @@ export function makeWillOWisp(homeX, homeY, homeZ, wanderRadius, biome = null) {
     });
   }
 
-  // Glowing orb mesh
-  const mat = new THREE.MeshStandardMaterial({
-    color: WISP_COLOR,
-    emissive: WISP_COLOR.clone().multiplyScalar(1.5),
-    emissiveIntensity: 1.2,
-    flatShading: true,
-    roughness: 0.3,
+  const mat = new THREE.MeshBasicMaterial({
+    vertexColors: true,
     transparent: true,
     opacity: 0.92,
   });
@@ -84,7 +87,11 @@ export function makeWillOWisp(homeX, homeY, homeZ, wanderRadius, biome = null) {
   light.position.set(0, 0, 0);
   group.add(light);
 
-  const sparkles = makeSparklePool();
+  const trail = makeSparkleTrail();
+  const sparkles = Array.from({ length: TRAIL_MAX }, () => ({
+    position: new THREE.Vector3(),
+    born: -Infinity,
+  }));
 
   const seed = Math.random() * 1000;
   const speed = 0.25 + Math.random() * 0.2;
@@ -96,6 +103,7 @@ export function makeWillOWisp(homeX, homeY, homeZ, wanderRadius, biome = null) {
     orb,
     light,
     sparkles,
+    trail,
     homeX,
     homeY,
     homeZ,
@@ -286,31 +294,34 @@ export function stepWillOWisp(w, dt, t, heightFn) {
     w.prevZ = pos.z;
 
     const sp = sparkles[w.trailIdx % TRAIL_MAX];
-    // World-space position (sparkles are children of state.world)
+    // The trail stays under state.world so existing sparks do not follow the orb.
     sp.position.set(
       pos.x + (Math.random() - 0.5) * 0.04,
       pos.y + (Math.random() - 0.5) * 0.04,
       pos.z + (Math.random() - 0.5) * 0.04,
     );
-    sp.visible = true;
-    sp.material.opacity = 0.7;
-    sp.scale.setScalar(1.0);
-    sp.userData.born = t;
+    sp.born = t;
     w.trailIdx++;
   }
 
-  // Fade & shrink old sparkles (skip when paused — uses frozen t)
   if (dt > 0) {
+    const trail = w.trail;
+    trail.count = 0;
     for (const sp of sparkles) {
-      if (!sp.visible) continue;
-      const age = t - (sp.userData.born ?? 0);
-      if (age > TRAIL_LIFE) {
-        sp.visible = false;
-        continue;
-      }
+      const age = t - sp.born;
+      if (age >= TRAIL_LIFE) continue;
       const frac = age / TRAIL_LIFE;
-      sp.material.opacity = 0.7 * (1.0 - frac);
-      sp.scale.setScalar(1.0 - frac * 0.6);
+      const scale = 1.0 - frac * 0.6;
+      sparkleMatrix.makeScale(scale, scale, scale).setPosition(sp.position);
+      sparkleColor.copy(WISP_COLOR).lerp(amber, frac).multiplyScalar(1.65 * (1 - frac));
+      trail.setMatrixAt(trail.count, sparkleMatrix);
+      trail.setColorAt(trail.count, sparkleColor);
+      trail.count++;
+    }
+    if (trail.count > 0) {
+      trail.instanceMatrix.needsUpdate = true;
+      trail.instanceColor.needsUpdate = true;
+      trail.computeBoundingSphere();
     }
   }
 }

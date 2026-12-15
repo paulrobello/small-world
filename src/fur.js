@@ -195,7 +195,6 @@ export function applyShellFur(body, biome, opts = {}) {
   shell.boundingSphere = body.geometry.boundingSphere.clone();
   shell.boundingSphere.radius += furLength;
   shell.boundingBox = body.geometry.boundingBox.clone().expandByScalar(furLength);
-  mat.addEventListener("dispose", () => shell.dispose());
   body.add(shell);
   return [shell];
 }
