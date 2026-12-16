@@ -204,17 +204,23 @@ export function updateDayNight(t) {
   const sunBase = 0.45 + dayFactor * 0.95 + ab * 1.6;
   const sunMul = state.currentBiome?.sunIntensity ?? 1;
   state.sunLight.intensity = sunBase * sunMul;
-  const sunAngle = phase + Math.PI;
-  const sunR = 26;
+  // The same light supplies moonlight after dusk. Both arcs meet low
+  // on the horizon and repeat with the palette, including the Z component.
+  const altitude = 2 * dayFactor - 1;
   setSunDirection(
     state,
-    Math.cos(sunAngle) * sunR,
-    Math.max(6, Math.sin(sunAngle) * 28 + 8),
-    Math.sin(sunAngle * 0.5) * 12 + 4
+    -22 * Math.sin(phase),
+    6 + altitude * altitude * (altitude > 0 ? 24 : 7),
+    12 + altitude * 3
   );
 
   blendPalette(state.hemiLight.color, dn.skyForHemi, dn.duskSky, dn.nightSky, liftedDay);
-  if (ab > 0) state.hemiLight.color.lerp(AMBIENT_LIFT, ab * 0.7);
+  // A near-black sky times dark foliage used to erase the shadow side.
+  // Lift only the indirect light so the fog, sky and emissive colors stay intact.
+  const sky = state.hemiLight.color;
+  const luminance = 0.2126 * sky.r + 0.7152 * sky.g + 0.0722 * sky.b;
+  const fill = 0.42 * (1 - THREE.MathUtils.smoothstep(luminance, 0.01, 0.25));
+  sky.lerp(AMBIENT_LIFT, fill + ab * 0.7 * (1 - fill));
   blendPalette(
     state.hemiLight.groundColor,
     dn.ground,
@@ -222,7 +228,7 @@ export function updateDayNight(t) {
     dn.nightGround,
     liftedDay
   );
-  if (ab > 0) state.hemiLight.groundColor.lerp(AMBIENT_LIFT, ab * 0.5);
+  state.hemiLight.groundColor.lerp(AMBIENT_LIFT, ab * 0.5 + fill * 0.25 * (1 - ab));
   // hemi fill scales hard with ambient so dark biomes actually brighten
   state.hemiLight.intensity = 0.32 + dayFactor * 0.45 + ab * 4.5;
 

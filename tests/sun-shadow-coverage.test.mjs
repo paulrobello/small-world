@@ -69,12 +69,27 @@ for (const roll of [0.1, 0.5, 0.9]) {
     assert.equal(sun.shadow.normalBias, unitBias * scale);
     for (let i = 0; i < 32; i++) {
       updateDayNight(DAY_NIGHT_PERIOD_S * i / 32);
-      const angle = Math.PI + 2 * Math.PI * i / 32;
-      const expected = new THREE.Vector3(
-        Math.cos(angle) * 26, Math.max(6, Math.sin(angle) * 28 + 8), Math.sin(angle / 2) * 12 + 4
-      ).normalize();
-      assert.ok(sun.position.clone().normalize().distanceTo(expected) < 1e-12);
+      const direction = sun.position.clone().normalize();
+      assert.ok(direction.y > 0, 'The island always gets some directional light.');
+      const factor = state.nightFactor;
+      updateDayNight(DAY_NIGHT_PERIOD_S * (1 + i / 32));
+      assert.ok(sun.position.clone().normalize().distanceTo(direction) < 1e-12, 'Light repeats each sky cycle.');
+      assert.ok(Math.abs(state.nightFactor - factor) < 1e-12);
       assertCoverage();
     }
   }
 }
+
+state.userSettings.autoCycle = false;
+function elevation(day) {
+  state.userSettings.manualDayFactor = day;
+  updateDayNight(0);
+  assert.equal(state.nightFactor, 1 - day);
+  return state.sunLight.position.clone().normalize().y;
+}
+assert.ok(elevation(1) > 0.8, 'Sun should be high at midday.');
+assert.ok(elevation(0.75) > elevation(0.5), 'Lower light should cast longer dusk shadows.');
+assert.ok(elevation(0.5) < 0.3);
+assert.ok(elevation(0) > elevation(0.5), 'Moonlight clears the terrain at night.');
+elevation(0);
+assert.ok(state.hemiLight.color.g > state.dayNight.nightSky.g, 'Retain detail in unlit terrain.');
