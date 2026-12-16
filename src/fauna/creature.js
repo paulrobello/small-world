@@ -13,7 +13,6 @@ import {
   fishMaxGroundY,
   currentPerchPoint,
   stepFlier,
-  localFootToWorld,
 } from "./creature-perch.js";
 import { updateSleepiness, stepZParticles, stepSleeper, stepNightSleep } from "./creature-sleep.js";
 
@@ -178,6 +177,50 @@ function shapeWing(geo, base, side, bee) {
 }
 
 /**
+ * The bib and button nose share a draw and tuck into the front of the body.
+ * @param {THREE.Color} coat
+ * @returns {THREE.BufferGeometry}
+ */
+function makeWalkerBib(coat) {
+  const positions = [];
+  const colors = [];
+  const indices = [];
+  const cream = coat.clone().lerp(new THREE.Color(0xffe5ba), 0.65);
+  const nose = new THREE.Color(0x382130);
+  for (const [n, rings, width, height, depth, y, z, tint] of [
+    [12, 3, 0.23, 0.17, 0.15, -0.112, -0.095, cream],
+    [10, 2, 0.057, 0.035, 0.092, 0.043, -0.026, nose],
+  ]) {
+    const center = positions.length / 3;
+    positions.push(0, y, z + depth);
+    colors.push(tint.r, tint.g, tint.b);
+    for (let ring = 1; ring <= rings; ring++) {
+      const angle = ring * 1.85 / rings;
+      const ringZ = z + depth * Math.cos(angle);
+      const radius = Math.sin(angle);
+      const start = positions.length / 3;
+      for (let i = 0; i < n; i++) {
+        const a = 2 * Math.PI * i / n;
+        const v = Math.sin(a) * radius;
+        positions.push(width * Math.cos(a) * radius * (1 + v * 0.2), y + height * v, ringZ + height * v * 0.6);
+        const light = 1 + 0.32 * v;
+        colors.push(tint.r * light, tint.g * light, tint.b * light);
+        const j = start + i;
+        const next = start + (i + 1) % n;
+        if (ring === 1) indices.push(center, j, next);
+        else indices.push(j - n, j, next, j - n, next, next - n);
+      }
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+/**
  * Build one creature: body/belly/eyes/antennae, walker legs+feet or flier
  * wings (or fish fins, or bumblebee legs+stinger), optional fur shells, and
  * the full per-creature simulation state consumed by {@link stepCreature}.
@@ -257,12 +300,26 @@ export function makeCreature(biome, opts = {}) {
   // body — rounder for fliers, more elongated for walkers
   // Furless creatures get +1 detail so the smoother surface reads clearly.
   const bodyDetail = wantsFur ? 1 : 2;
-  const bodyGeo = jitterGeo(new THREE.IcosahedronGeometry(0.42, bodyDetail), 0.06);
+  const bodyGeo = jitterGeo(new THREE.IcosahedronGeometry(0.42, bodyDetail), 0.035);
+  if (!wantsFur) {
+    // Paint a warm crown and cooler lower edge into the existing vertices.
+    const p = bodyGeo.attributes.position;
+    const colors = new Float32Array(p.count * 3);
+    const shade = bodyCol.clone().multiplyScalar(0.76);
+    const crown = bodyCol.clone().lerp(new THREE.Color(0xffe1a3), 0.22);
+    const tint = new THREE.Color();
+    for (let i = 0; i < p.count; i++) {
+      const y = p.getY(i) / 0.42;
+      tint.copy(bodyCol).lerp(y > 0 ? crown : shade, y * y).toArray(colors, i * 3);
+    }
+    bodyGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  }
   const body = new THREE.Mesh(
     bodyGeo,
     new THREE.MeshStandardMaterial({
       name: flies ? "flier.body.mat.smooth" : "walker.body.mat.smooth",
-      color: bodyCol,
+      color: wantsFur ? bodyCol : 0xffffff,
+      vertexColors: !wantsFur,
       roughness: 0.55,
       metalness: 0.02,
     })
@@ -363,19 +420,23 @@ export function makeCreature(biome, opts = {}) {
 
   // belly highlight
   const belly = new THREE.Mesh(
-    new THREE.SphereGeometry(0.28, 10, 6),
+    flies ? new THREE.SphereGeometry(0.28, 12, 5) : makeWalkerBib(bodyCol),
     new THREE.MeshStandardMaterial({
       name: flies ? "flier.belly.mat.smooth" : "walker.belly.mat.smooth",
-      color: bodyCol.clone().offsetHSL(0, -0.2, 0.18),
+      color: flies ? bodyCol.clone().offsetHSL(0, -0.2, 0.18) : 0xffffff,
+      vertexColors: !flies,
     })
   );
   // Sit just proud of the chest, including the extra depth of the coat.
   const chestZ = bodyBaseZ * (0.42 + (wantsFur ? 0.06 : 0));
-  belly.position.set(0, -0.12, isBumblebee ? 0.05 : chestZ - 0.265);
-  belly.scale.set(0.85, 0.55, 1);
-  if (isFish) {
+  if (!flies) {
+    belly.geometry.translate(0, 0, chestZ);
+  } else if (isFish) {
     belly.position.set(0, -0.17, 0.12);
     belly.scale.set(1, 0.6, 1.5);
+  } else {
+    belly.position.set(0, -0.12, isBumblebee ? 0.05 : chestZ - 0.265);
+    belly.scale.set(0.85, 0.55, 1);
   }
   belly.userData.baseScale = belly.scale.clone();
   group.add(belly);
@@ -394,26 +455,25 @@ export function makeCreature(biome, opts = {}) {
         roughness: 0.3,
       }))
     : pooled("pupil.mat", makePupilMaterial);
-  const eyeGeo = pooled("eye.geo", () => new THREE.SphereGeometry(0.11, 10, 6));
-  const pupilGeo = pooled("pupil.geo", () => new THREE.SphereGeometry(0.05, 8, 5));
+  const eyeGeo = pooled("eye.geo", () => new THREE.SphereGeometry(0.11, 11, 6));
+  // The back of each pupil stays inside the eye, even during a blink.
+  const pupilGeo = pooled("pupil.geo", () =>
+    new THREE.SphereGeometry(0.059, 12, 2, 0, 2 * Math.PI, 0, 1.72).rotateX(Math.PI / 2)
+  );
   const eyeParts = [];
   for (const sign of [-1, 1]) {
     const eye = new THREE.Mesh(eyeGeo, eyeMat);
     eye.position.set(
-      sign * (isFish ? 0.25 : 0.16),
+      sign * (isFish ? 0.28 : 0.16),
       isFish ? 0.12 : 0.17,
-      isFish ? 0.24 : 0.4
+      isFish ? 0.24 : isBumblebee ? 0.49 : wantsFur ? 0.455 : 0.4
     );
     if (isBumblebee) eye.scale.setScalar(1.1);
     if (isFish) eye.scale.setScalar(0.92);
     group.add(eye);
     eyeParts.push(eye);
     const pupil = new THREE.Mesh(pupilGeo, pupilMat);
-    pupil.position.set(
-      sign * (isFish ? 0.32 : 0.16),
-      isFish ? 0.12 : 0.17,
-      isFish ? 0.27 : 0.48
-    );
+    posePupil(eye, pupil, isFish ? sign * 1.16 : 0);
     if (isBumblebee) pupil.scale.setScalar(1.1);
     if (isFish) pupil.scale.setScalar(0.86);
     if (biome.glowEyes) pupil.layers.enable(BLOOM_LAYER);
@@ -598,13 +658,13 @@ export function makeCreature(biome, opts = {}) {
     });
     const footMat = new THREE.MeshStandardMaterial({
       name: "walker.foot.mat.smooth",
-      color: bodyCol.clone().offsetHSL(0, 0, -0.3),
+      color: bodyCol.clone().offsetHSL(0, -0.04, -0.12),
     });
     // cylinder of length 1 with its origin at the top so scale.y = length.
     // Geometry data is identical for every leg of every creature — pool a
     // single shared instance instead of allocating + disposing per creature.
     const legGeo = pooled("leg.geo", () => {
-      const g = new THREE.CylinderGeometry(0.045, 0.06, 1, 6);
+      const g = new THREE.CylinderGeometry(0.045, 0.06, 1, 6, 1, true);
       g.translate(0, -0.5, 0);
       return g;
     });
@@ -621,10 +681,10 @@ export function makeCreature(biome, opts = {}) {
     });
 
     const footPositions = [
-      [-0.18, 0.18],
-      [0.18, 0.18],
-      [-0.18, -0.18],
-      [0.18, -0.18],
+      [-0.18, 0.245],
+      [0.18, 0.245],
+      [-0.18, -0.245],
+      [0.18, -0.245],
     ];
     for (const [fx, fz] of footPositions) {
       const leg = new THREE.Mesh(legGeo, legMat);
@@ -637,7 +697,6 @@ export function makeCreature(biome, opts = {}) {
       const foot = new THREE.Mesh(footGeo, footMat);
       foot.position.set(fx, -0.32, fz);
       foot.scale.set(1.15, 0.55, 1.3);
-      foot.userData.groundMarkOffset = { x: fx, z: fz };
       foot.castShadow = true;
       group.add(foot);
       feet.push(foot);
@@ -774,7 +833,10 @@ export function makeCreature(biome, opts = {}) {
     sleepiness: 0,
     zSprites: [],
     zSpawnTimer: 0,
-    // Footstep dust — per-foot last sin sample for rising-edge detection,
+    stride: 0,
+    bounce: 0,
+    gaze: 0,
+    // Footstep dust — per-foot last sin sample for touchdown detection,
     // and a global per-creature cooldown so multiple feet don't all kick
     // at once. Allocated for fliers/fish too (cheap) since the walker
     // animation block is never entered for them.
@@ -834,8 +896,10 @@ function nearestBuzzer(pos) {
   return Math.sqrt(best);
 }
 
+const _paw = new THREE.Vector3();
+
 /**
- * Emit one ground mark under a walker's foot at the current rising-edge step,
+ * Emit one ground mark under a walker's foot at touchdown,
  * biased to a side based on which foot. No-op for fliers/fish, if ground
  * marks are disabled for the biome, or if the foot is over water.
  * @param {object} c - creature state.
@@ -847,16 +911,14 @@ function emitWalkerFootprint(c, footIndex, heightFn) {
   const cfg = state.currentBiome?.groundMarks;
   if (!marks || !cfg || c.flies || c.isFish) return;
   const foot = c.feet[footIndex];
-  const off = foot?.userData?.groundMarkOffset;
-  if (!off) return;
-  const p = localFootToWorld(c, off.x, off.z);
+  const p = _paw.copy(foot.position).multiplyScalar(c.scale).applyQuaternion(c.group.quaternion).add(c.group.position);
   const y = heightFn(p.x, p.z);
   if (state.waterMesh && y < WATER_AVOID_Y) return;
-  const side = off.x < 0 ? -1 : 1;
+  const side = foot.position.x < 0 ? -1 : 1;
   emitGroundMark(marks, {
     x: p.x,
     z: p.z,
-    heading: c.heading + side * 0.16,
+    heading: Math.PI / 2 - c.group.rotation.y + side * 0.16,
     width: Math.max(0.045, 0.08 * c.scale),
     length: Math.max(0.075, 0.15 * c.scale),
     opacity: cfg.opacity,
@@ -964,7 +1026,13 @@ export function stepCreature(c, dt, t, heightFn) {
   if (c.lookTimer > 0) c.lookTimer -= dt;
   if (c.hopCooldown > 0) c.hopCooldown -= dt;
 
+  const wasDrowsy = c.sleepiness > 0.05;
   updateSleepiness(c, dt, state.nightFactor ?? 0);
+  if (!c.flies && wasDrowsy && c.sleepiness <= 0.05) {
+    c.belly.scale.copy(c.belly.userData.baseScale);
+    for (const stalk of c.antennae) stalk.scale.setScalar(1);
+  }
+  if (!c.flies) updateLegDetail(c);
   stepZParticles(c, dt);
 
   // Integrate the hop physics every frame so a hop in flight smoothly settles
@@ -1396,8 +1464,11 @@ function positionCreatureY(c, dt, t, heightFn, moving, grounded) {
     pos.y = floorY + c.currentHover + Math.sin(c.bob) * bobAmp * c.bobAmpMul + c.hopOffset;
     if (waterClearanceY !== null && pos.y < waterClearanceY) pos.y = waterClearanceY;
   } else {
-    const bobAmp = (moving ? 0.08 : 0.02) * c.bobAmpMul;
-    pos.y = ground + 0.35 * c.scale + Math.sin(c.bob) * bobAmp + c.hopOffset;
+    const active = moving && !c._waking && c.sleepiness <= 0.05;
+    c.stride += THREE.MathUtils.clamp((active ? 1 : 0) - c.stride, -dt * 6, dt * 6);
+    const step = Math.sin(c.bob);
+    c.bounce = c.bobAmpMul * (0.012 * step * (1 - c.stride) + 0.045 * step * step * c.stride);
+    pos.y = ground + (0.365 + c.bounce) * c.scale + c.hopOffset;
     // burrowers sink/rise along terrain normal — burrowDepth=0 surface, 1 fully under
     if (c.isBurrower && c.burrowDepth > 0) {
       // Pin X/Z to emerge point so walking code doesn't drift the creature
@@ -1420,6 +1491,61 @@ function positionCreatureY(c, dt, t, heightFn, moving, grounded) {
   }
 }
 
+/** @param {object} c */
+function updateLegDetail(c) {
+  const camera = state.camera;
+  const height = state.renderer?.domElement?.height;
+  if (!camera?.isPerspectiveCamera || !height) return;
+  const ws = state.userSettings.worldScale;
+  const p = c.group.position;
+  const v = camera.matrixWorldInverse.elements;
+  const depth = -(ws * (p.x * v[2] + p.y * v[6] + p.z * v[10]) + v[14]);
+  // Keep the larger paws at all distances. Separate pixel thresholds
+  // prevent flicker as a walker bobs across the cutoff.
+  const diameter = 0.11 * ws * c.scale * height * camera.projectionMatrix.elements[5] * 0.5;
+  const visible = !c.sleepPartsHidden && diameter > depth * (c.legs[0].visible ? 2 : 2.5);
+  if (visible !== c.legs[0].visible) for (const leg of c.legs) leg.visible = visible;
+}
+
+/**
+ * @param {THREE.Mesh} eye
+ * @param {THREE.Mesh} pupil
+ * @param {number} angle
+ */
+function posePupil(eye, pupil, angle) {
+  pupil.rotation.y = angle;
+  const radius = 0.085 * eye.scale.z;
+  pupil.position.set(eye.position.x + Math.sin(angle) * radius, eye.position.y, eye.position.z + Math.cos(angle) * radius);
+}
+
+/**
+ * @param {object} c
+ * @param {number} dt
+ * @param {number} turn
+ */
+function animateFace(c, dt, turn) {
+  const phase = c.age % (3.4 + c.flapPhase * 0.3);
+  const blink = c.isFish ? 0 : 1 - THREE.MathUtils.smoothstep(Math.abs(phase - 0.11), 0.01, 0.105);
+  const open = 1 - 0.95 * blink;
+  const glance = 0.22 * THREE.MathUtils.clamp(turn, -1, 1) + (c.lookTimer > 0 ? 0 : 0.11 * Math.sin(c.age * 1.7));
+  c.gaze += (glance - c.gaze) * Math.min(1, dt * 9);
+  for (let i = 0; i < 4; i += 2) {
+    const eye = c.eyeParts[i];
+    const pupil = c.eyeParts[i + 1];
+    const width = c.flies ? eye.scale.x : 1;
+    const pupilWidth = c.flies ? pupil.scale.x : 1;
+    const depth = 1 - blink * 0.64;
+    eye.scale.set(width, width * open, width * depth);
+    pupil.scale.set(pupilWidth, pupilWidth * open, pupilWidth * depth);
+    const angle = c.gaze + (c.isFish ? (i ? 1.16 : -1.16) : 0);
+    posePupil(eye, pupil, angle);
+  }
+  if (c.antennae.length) {
+    const sway = Math.sin(c.bob - 0.65) * 0.075;
+    for (const stalk of c.antennae) stalk.rotation.x = (c.isBee ? Math.PI / 9 : 0) + sway;
+  }
+}
+
 /**
  * ── animation: facing, slope tilt, squash & stretch, wings/legs/feet ──────
  * Ease `c.group.rotation.y` to face the heading (or the camera, while
@@ -1428,7 +1554,7 @@ function positionCreatureY(c, dt, t, heightFn, moving, grounded) {
  * redundant heightFn samples — relies on the group's YXZ Euler order so
  * pitch/roll resolve in the body frame after yaw); apply body squash &
  * stretch; and drive per-variant limb animation (fish fin/tail wave, perched
- * or flapping wings, or the diagonal walker foot-trot with rising-edge
+ * or flapping wings, or the diagonal walker foot-trot with touchdown
  * footstep ground marks/dust kicks). Extracted from stepCreature (QA-010).
  * @param {object} c - creature state; mutates rotation/scale of `c.group` and its parts.
  * @param {number} dt - frame delta time in seconds.
@@ -1449,14 +1575,15 @@ function animateCreature(c, dt, t, heightFn, moving, grounded) {
   // Look-at-camera override — when the user hovers/taps a creature, pull its
   // facing toward the camera for ~1.5s. Stronger lerp than the regular
   // heading-follow so the response reads as deliberate.
+  let gazeTurn = diff;
   if (c.lookTimer > 0 && state.camera) {
-    const camDx = state.camera.position.x - c.group.position.x;
-    const camDz = state.camera.position.z - c.group.position.z;
+    const camDx = state.camera.position.x - pos.x * state.userSettings.worldScale;
+    const camDz = state.camera.position.z - pos.z * state.userSettings.worldScale;
     const camHeading = Math.atan2(camDz, camDx);
     const lookRot = -camHeading + Math.PI / 2;
     const lcur = c.group.rotation.y;
-    const ldiff = wrapAngle(lookRot - lcur);
-    c.group.rotation.y = lcur + ldiff * Math.min(1, dt * 9);
+    gazeTurn = wrapAngle(lookRot - lcur);
+    c.group.rotation.y = lcur + gazeTurn * Math.min(1, dt * 9);
   }
 
   // Terrain-normal alignment for walkers — sample the slope along heading
@@ -1464,7 +1591,7 @@ function animateCreature(c, dt, t, heightFn, moving, grounded) {
   // (rotation.z) toward the matching angles. With YXZ Euler order these
   // resolve in the body frame after yaw, so the creature lies flat on the
   // hillside instead of staying world-axis-aligned and clipping into the
-  // slope. Fliers, fish, and burrowed creatures stay level.
+  // slope. Airborne creatures bank independently of the terrain.
   //
   // Cache the 4 heightFn samples and re-use them when the creature hasn't
   // moved far enough to change the slope noticeably (< 0.1 units). This
@@ -1506,16 +1633,22 @@ function animateCreature(c, dt, t, heightFn, moving, grounded) {
     c.group.rotation.x += (pitchTarget - c.group.rotation.x) * k;
     c.group.rotation.z += (rollTarget - c.group.rotation.z) * k;
   } else if (c.flies) {
-    // Fliers stay level — ease any residual pitch/roll back to zero in case
-    // the creature was just woken from a curled walker state.
+    const bank = moving && c.lookTimer <= 0 ? -0.24 * THREE.MathUtils.clamp(diff, -1, 1) : 0;
     const k = Math.min(1, dt * 4);
     c.group.rotation.x += (0 - c.group.rotation.x) * k;
-    c.group.rotation.z += (0 - c.group.rotation.z) * k;
+    c.group.rotation.z += (bank - c.group.rotation.z) * k;
   }
 
-  // squash & stretch body (the wake-up unfurl owns body scale until it finishes;
-  // night-sleep also owns body scale while drowsy)
-  if (!c._waking && !(!c.flies && c.sleepiness > 0.05)) {
+  const curling = !c.flies && (c._waking || c.sleepiness > 0.05);
+  if (curling) {
+    for (let i = 0; i < 4; i += 2) posePupil(c.eyeParts[i], c.eyeParts[i + 1], c.gaze);
+    for (let i = 0; i < c.legs.length; i++) {
+      c.feet[i].position.z = c.legs[i].position.z;
+      c.legs[i].rotation.x = 0;
+      c.lastFootSin[i] = 0;
+    }
+  } else {
+    animateFace(c, dt, gazeTurn);
     const squash = 1 + Math.sin(c.bob) * 0.05 * (moving ? 1 : 0.4);
     c.body.scale.y = c.bodyBaseY * squash;
     c.body.scale.x = c.bodyBaseX / Math.sqrt(squash);
@@ -1560,27 +1693,33 @@ function animateCreature(c, dt, t, heightFn, moving, grounded) {
       const flapStrength = 0.55 + 0.45 * altRatio; // weaker flap near the ground
       const phase = t * c.flapSpeed + c.flapPhase;
       const flap = Math.sin(phase);
+      const sweep = Math.cos(phase) * 0.18 * flapStrength;
       for (let i = 0; i < c.wings.length; i++) {
         const sign = i === 0 ? -1 : 1;
         c.wings[i].rotation.z = sign * (0.15 + flap * 1.2 * flapStrength);
-        c.wings[i].rotation.x = Math.cos(phase) * 0.18 * flapStrength;
-        c.wings[i].rotation.y = 0;
+        c.wings[i].rotation.x = sweep;
+        c.wings[i].rotation.y = sign * (0.1 - sweep);
       }
       c.body.rotation.z = -flap * 0.06 * flapStrength;
     }
-  } else if (moving) {
-    // diagonal trot pattern: FL+BR phase, FR+BL counter-phase
-    const phases = [0, Math.PI, Math.PI, 0];
+  } else if (!curling) {
+    const swing = Math.sin(c.bob);
+    const reach = -Math.cos(c.bob) * c.stride * Math.min(0.13, c.speed * 1.5 / (c.scale * c.bobSpeed));
+    const stanceY = -0.32 - c.bounce;
     for (let i = 0; i < c.feet.length; i++) {
-      const sVal = Math.sin(c.bob + phases[i]);
-      const footY = -0.32 + sVal * 0.09;
-      c.feet[i].position.y = footY;
-      c.legs[i].scale.y = -0.1 - footY;
-      // Rising-edge footstep detection — fires once when sVal crosses 0.85
-      // upward. Every rising foot leaves its own soft-ground footprint.
-      // Shared cooldown only throttles the optional tiny sand poof.
-      const prev = c.lastFootSin[i] ?? 0;
-      if (sVal > 0.85 && prev <= 0.85) {
+      const side = i === 0 || i === 3 ? 1 : -1;
+      const sVal = side * swing;
+      const foot = c.feet[i];
+      const leg = c.legs[i];
+      const lift = Math.max(0, sVal);
+      foot.position.y = stanceY + 0.105 * lift * lift * c.stride;
+      foot.position.z = leg.position.z + side * reach;
+      if (leg.visible) {
+        const drop = leg.position.y - foot.position.y;
+        leg.rotation.x = -Math.atan2(side * reach, drop);
+        leg.scale.y = Math.sqrt(drop * drop + reach * reach);
+      }
+      if (moving && sVal <= 0 && c.lastFootSin[i] > 0 && !c.hopOffset && !c.burrowDepth) {
         emitWalkerFootprint(c, i, heightFn);
         if (t - c.lastDustAt > 0.18) {
           const fx = c.group.position.x;
@@ -1611,7 +1750,7 @@ function animateCreature(c, dt, t, heightFn, moving, grounded) {
           c.lastDustAt = t;
         }
       }
-      c.lastFootSin[i] = sVal;
+      c.lastFootSin[i] = moving ? sVal : 0;
     }
   }
 }

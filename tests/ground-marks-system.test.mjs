@@ -146,8 +146,8 @@ const MAIN_SRC = readFileSync(new URL('../main.js', import.meta.url), 'utf8');
   Math.random = originalRandom;
   assert.equal(walker.flies, false, 'test setup requires a ground-walking (non-flying) creature');
 
-  // Exaggerate the bob rate so the foot-touch rising edge (sVal crossing
-  // 0.85) fires many times within the 2 simulated seconds below — several
+  // Exaggerate the bob rate so the paws touch down many times over
+  // the two simulated seconds below, several
   // times faster than the 0.18s shared dust-kick cooldown — while keeping
   // the creature moving the whole time.
   walker.bobSpeed = 40;
