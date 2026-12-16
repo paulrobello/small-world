@@ -108,6 +108,7 @@ assert(
 assert.equal(leafBatch.material.flatShading, false, 'leafballtree leaves should use smooth shading, not flat plates.');
 
 const camera = new THREE.PerspectiveCamera(38, 1, 0.03, 400);
+const shadowCamera = new THREE.OrthographicCamera();
 const full = { start: 0, count: 14 * 8 * 6 };
 const orbit = { start: full.count, count: 14 * 4 * 6 };
 assert.equal(leafGeo.index.count, full.count + orbit.count);
@@ -124,10 +125,15 @@ function checkDraw(distance, scale, range) {
   camera.updateMatrixWorld(true);
   for (const batch of tree.children.filter(c => c.isInstancedMesh && c.renderOrder !== -1)) {
     assert.equal(batch.geometry, leafGeo);
+    assert.equal(batch.castShadow, true);
+    batch.onBeforeShadow(null, batch, camera, shadowCamera, leafGeo, null, null);
+    assert.deepEqual(leafGeo.drawRange, orbit, 'shadows should use the 112-triangle grid even up close');
+    batch.onAfterShadow(null, batch, camera, shadowCamera, leafGeo, null, null);
+    assert.deepEqual(leafGeo.drawRange, full, 'shadow draws must restore shared geometry before color draws');
     batch.onBeforeRender(null, null, camera, leafGeo);
     assert.deepEqual(leafGeo.drawRange, range);
     batch.onAfterRender(null, null, camera, leafGeo);
-    assert.deepEqual(leafGeo.drawRange, full, 'shared geometry must be restored for shadows and picking');
+    assert.deepEqual(leafGeo.drawRange, full, 'shared geometry must be restored for picking');
   }
 }
 checkDraw(4, 1, full);

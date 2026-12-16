@@ -26,6 +26,40 @@ import {
 import { makeWaterReflection } from "../reflection.js";
 
 /**
+ * The directional light also anchors the shadow camera. Keep it outside
+ * the island even when the day/night arc passes close to the origin.
+ * @param {Object} worldState
+ * @param {number} x
+ * @param {number} y
+ * @param {number} z
+ */
+export function setSunDirection(worldState, x, y, z) {
+  worldState.sunLight.position.set(x, y, z).setLength(2 * worldState.ISLAND_RADIUS);
+}
+
+/** @param {Object} worldState */
+export function fitSunShadow(worldState) {
+  const sun = worldState.sunLight;
+  if (!sun) return;
+  // The light inherits world scale, but its orthographic camera does not.
+  // A sphere around the round island keeps the texel scale stable all day.
+  const scale = worldState.world.scale.x;
+  const distance = sun.position.length() * scale;
+  const extent = (worldState.ISLAND_RADIUS + 2) * scale;
+  const { shadow } = sun;
+  const { camera } = shadow;
+  camera.left = camera.bottom = -extent;
+  camera.right = camera.top = extent;
+  camera.near = distance - extent;
+  camera.far = distance + extent;
+  camera.updateProjectionMatrix();
+
+  // Depth bias uses normalized depth, normal bias uses world units.
+  shadow.bias = -0.8 / shadow.mapSize.x;
+  shadow.normalBias = 0.8 * (2 * extent / shadow.mapSize.x);
+}
+
+/**
  * Build biome-switch atmosphere (music, postfx tint, scene background/fog,
  * lights, sky backdrop, day/night palette snapshot) plus terrain and the
  * optional water plane. Extracted verbatim from `generateWorld`'s
@@ -78,20 +112,13 @@ export async function buildAtmosphereAndTerrain({ worldState, worldScene, biome,
   worldState.hemiLight = hemi;
 
   const sun = new THREE.DirectionalLight(new THREE.Color(biome.sun), (dark ? 2.0 : 1.25) * (biome.sunIntensity ?? 1));
-  sun.position.set(18, 28, 12);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.left = -worldState.ISLAND_SIZE / 2;
-  sun.shadow.camera.right = worldState.ISLAND_SIZE / 2;
-  sun.shadow.camera.top = worldState.ISLAND_SIZE / 2;
-  sun.shadow.camera.bottom = -worldState.ISLAND_SIZE / 2;
-  sun.shadow.camera.near = 0.5;
-  sun.shadow.camera.far = 80;
-  sun.shadow.bias = -0.0006;
-  sun.shadow.normalBias = 0.04;
   sun.shadow.radius = 3.5;
   worldState.world.add(sun);
   worldState.sunLight = sun;
+  setSunDirection(worldState, 18, 28, 12);
+  fitSunShadow(worldState);
 
   const accent = new THREE.PointLight(
     new THREE.Color(biome.accent),

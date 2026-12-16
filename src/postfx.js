@@ -557,20 +557,28 @@ export function initPostFX(renderer, scene, camera) {
   function renderBloomChain(s, cam) {
     const prevBackground = s.background;
     const prevLayerMask = cam.layers.mask;
-    const prevAutoClear = renderer.autoClear;
+    const prevMatrixUpdate = s.matrixWorldAutoUpdate;
+    const prevAutoClearDepth = renderer.autoClearDepth;
     renderer.getClearColor(_prevClearColor);
     const prevClearAlpha = renderer.getClearAlpha();
-    s.background = null;
-    cam.layers.set(BLOOM_LAYER);
-    renderer.setClearColor(_bloomClearColor, 1);
-    renderer.autoClearDepth = false; // keep the pre-pass scene depth
-    renderer.setRenderTarget(bloomRT);
-    renderer.clear(true, false, false); // color only
-    renderer.render(s, cam);
-    renderer.autoClearDepth = true;
-    cam.layers.mask = prevLayerMask;
-    s.background = prevBackground;
-    renderer.setClearColor(_prevClearColor, prevClearAlpha);
+    try {
+      // Only the layer mask changes between scene draws. Reuse the transforms
+      // that produced the shared depth without walking the entire world again.
+      s.matrixWorldAutoUpdate = false;
+      s.background = null;
+      cam.layers.set(BLOOM_LAYER);
+      renderer.setClearColor(_bloomClearColor, 1);
+      renderer.autoClearDepth = false;
+      renderer.setRenderTarget(bloomRT);
+      if (!renderer.autoClear || !renderer.autoClearColor) renderer.clear(true, false, false);
+      renderer.render(s, cam);
+    } finally {
+      s.matrixWorldAutoUpdate = prevMatrixUpdate;
+      cam.layers.mask = prevLayerMask;
+      s.background = prevBackground;
+      renderer.autoClearDepth = prevAutoClearDepth;
+      renderer.setClearColor(_prevClearColor, prevClearAlpha);
+    }
 
     // autoClear must be off: downsamples overwrite every pixel anyway, and
     // the additive upsamples must NOT clear the mip they accumulate into.
@@ -598,8 +606,6 @@ export function initPostFX(renderer, scene, camera) {
       renderer.setRenderTarget(bloomMips[i - 1]);
       bloomQuad.render(renderer);
     }
-    renderer.autoClear = prevAutoClear;
-    renderer.setRenderTarget(null);
     return bloomMips[0]?.texture ?? bloomRT.texture;
   }
 
@@ -660,13 +666,18 @@ export function initPostFX(renderer, scene, camera) {
     render: (s, cam) => {
       // Render depthRT first so bloom and depth FX have a fresh depthTexture.
       const prevTarget = renderer.getRenderTarget();
-      renderer.setRenderTarget(depthRT);
-      renderer.clear();
-      renderer.render(s, cam);
-      if (depthFXPass.uniforms.uBloomStrength.value > 0.001) {
-        depthFXPass.uniforms.tBloom.value = renderBloomChain(s, cam);
+      const prevAutoClear = renderer.autoClear;
+      try {
+        renderer.setRenderTarget(depthRT);
+        renderer.clear();
+        renderer.render(s, cam);
+        if (depthFXPass.uniforms.uBloomStrength.value > 0.001) {
+          depthFXPass.uniforms.tBloom.value = renderBloomChain(s, cam);
+        }
+      } finally {
+        renderer.autoClear = prevAutoClear;
+        renderer.setRenderTarget(prevTarget);
       }
-      renderer.setRenderTarget(prevTarget);
       if (s.fog) depthFXPass.uniforms.uFogColor.value.copy(s.fog.color);
       outputPass.uniforms.uExposure.value = renderer.toneMappingExposure;
       composer.render();

@@ -5,6 +5,7 @@
 // wind/grass shader uniforms after every regen.
 import { state, GRASS_DENSITY_BASE, GRASS_HEIGHT_BASE } from "../state.js";
 import { generateWorld } from "../world.js";
+import { fitSunShadow } from "../world/atmosphere.js";
 import { buildObstacleGrid } from "../fauna.js";
 import { LOWFX } from "../lowfx.js";
 import {
@@ -83,6 +84,7 @@ export function initSettingsPanel() {
     const v = Number(scaleSlider.value);
     state.userSettings.worldScale = v / 100;
     state.world.scale.setScalar(state.userSettings.worldScale);
+    fitSunShadow(state);
     scaleValue.textContent = v + "%";
     saveSettings();
   });

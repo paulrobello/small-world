@@ -84,22 +84,27 @@ const leafViewCenter = new THREE.Vector3();
 /**
  * @this {THREE.InstancedMesh}
  * @param {THREE.Camera} camera
- * @param {THREE.BufferGeometry} geometry
  */
-function selectLeafDetail(_renderer, _scene, camera, geometry) {
+function selectLeafDetail(_renderer, _scene, camera) {
   if (!camera.isPerspectiveCamera) return;
   leafViewCenter.copy(this.boundingSphere.center).applyMatrix4(this.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
   // A 0.42-unit leaf spans about 5% of the view height at this boundary.
   const scale = this.matrixWorld.getMaxScaleOnAxis() * camera.projectionMatrix.elements[5];
-  if (-leafViewCenter.z > 4 * scale) {
-    const start = geometry.userData.detailCount;
-    geometry.setDrawRange(start, geometry.index.count - start);
-  }
+  if (-leafViewCenter.z > 4 * scale) useCoarseLeafDetail.call(this);
 }
 
-// Pooled geometry is shared with siblings, picking and the shadow pass.
-// Portal clones inherit the default draw range without mesh callbacks.
-function restoreLeafDetail(_renderer, _scene, _camera, geometry) {
+// Three passes geometry in different argument slots for color and shadow draws.
+/** @this {THREE.InstancedMesh} */
+function useCoarseLeafDetail() {
+  const { geometry } = this;
+  const start = geometry.userData.detailCount;
+  geometry.setDrawRange(start, geometry.index.count - start);
+}
+
+// Pooled geometry must be back at full detail for picking and sibling draws.
+/** @this {THREE.InstancedMesh} */
+function restoreLeafDetail() {
+  const { geometry } = this;
   geometry.setDrawRange(0, geometry.userData.detailCount);
 }
 
@@ -338,6 +343,10 @@ export function leafballtree(biome) {
       if (!leaves) continue;
       leaves.onBeforeRender = selectLeafDetail;
       leaves.onAfterRender = restoreLeafDetail;
+      if (leaves.castShadow) {
+        leaves.onBeforeShadow = useCoarseLeafDetail;
+        leaves.onAfterShadow = restoreLeafDetail;
+      }
       // Instance colors carry the full palette blend. Each material keeps
       // its own specular tint, shading and wind without tinting it twice.
       leaves.material.color.set(0xffffff);

@@ -6,31 +6,53 @@ import * as THREE from 'three';
 globalThis.__APP_VERSION__ = 'test';
 globalThis.window = { innerWidth: 1600, innerHeight: 1000, location: { search: '' } };
 
-const { initPostFX, updateOrbitFog } = await import('../src/postfx.js');
+const { BLOOM_LAYER, initPostFX, updateOrbitFog } = await import('../src/postfx.js');
 const { state } = await import('../src/state.js');
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x664433, 0.01);
+const sky = new THREE.Color(0x778899);
+scene.background = sky;
+const emitter = new THREE.Object3D();
+emitter.layers.enable(BLOOM_LAYER);
+emitter.position.x = 3;
+scene.add(emitter);
 const camera = new THREE.PerspectiveCamera(38, 1.6, 0.03, 400);
 const draws = [];
+const clears = [];
+const clearColor = new THREE.Color(0x123456);
+let clearAlpha = 0.5;
+let matrixUpdates = 0;
 let target = null;
 const renderer = {
+  autoClear: true,
+  autoClearColor: true,
+  autoClearDepth: true,
   toneMappingExposure: 1.05,
   getPixelRatio: () => 1,
   getSize: (size) => size.set(window.innerWidth, window.innerHeight),
-  getClearColor: (color) => color.set(0),
-  getClearAlpha: () => 1,
-  setClearColor() {},
+  getClearColor: (color) => color.copy(clearColor),
+  getClearAlpha: () => clearAlpha,
+  setClearColor(color, alpha) { clearColor.copy(color); clearAlpha = alpha; },
   getRenderTarget: () => target,
   setRenderTarget: (rt) => { target = rt; },
-  clear() {},
-  render: (object) => {
+  clear(color = true, depth = true) { clears.push({ target, color, depth }); },
+  render: (object, cam) => {
+    if (object === scene) {
+      if (renderer.autoClear) renderer.clear(renderer.autoClearColor, renderer.autoClearDepth);
+      if (object.matrixWorldAutoUpdate) {
+        matrixUpdates++;
+        object.updateMatrixWorld();
+      }
+      if (cam.matrixWorldAutoUpdate && !cam.parent) cam.updateMatrixWorld();
+    }
     const uniforms = object.material?.uniforms;
     for (const uniform of Object.values(uniforms ?? {})) {
       if (!uniform.value?.isTexture || !target) continue;
       assert.notEqual(uniform.value, target.texture, 'A pass cannot sample its own color target');
       assert.notEqual(uniform.value, target.depthTexture, 'A pass cannot sample its own depth target');
     }
-    draws.push({ object, target, uniforms, material: object.material, source: uniforms?.tDiffuse?.value });
+    draws.push({ object, target, uniforms, material: object.material, source: uniforms?.tDiffuse?.value,
+      layers: cam.layers.mask, emitterX: emitter.matrixWorld.elements[12], clearDepth: renderer.autoClearDepth });
   },
 };
 const fx = initPostFX(renderer, scene, camera);
@@ -38,6 +60,16 @@ fx.render(scene, camera);
 const prepass = draws[0].target;
 assert.equal(prepass.depthTexture, state.depthTexture);
 assert.equal(draws[1].object, scene);
+assert.equal(matrixUpdates, 1, 'Bloom should reuse the scene transforms that produced the depth buffer');
+assert.equal(draws[0].layers, 1);
+assert.equal(draws[1].layers, 1 << BLOOM_LAYER);
+assert.equal(draws[1].emitterX, 3);
+assert.equal(draws[1].clearDepth, false);
+assert.deepEqual(clears.filter(c => c.target === draws[1].target),
+  [{ target: draws[1].target, color: true, depth: false }], 'Clear only bloom color, exactly once');
+assert.equal(scene.matrixWorldAutoUpdate, true);
+assert.equal(camera.layers.mask, 1);
+assert.equal(renderer.autoClearDepth, true);
 assert.equal(draws[1].target.depthTexture, prepass.depthTexture, 'Bloom must respect foreground depth');
 const composite = draws.at(-2);
 assert.equal(composite.uniforms.tScene.value, prepass.texture);
@@ -98,6 +130,53 @@ for (const width of [16, 17, 125]) {
     }
   }
 }
+
+draws.length = 0;
+emitter.position.x = 7;
+camera.position.y = 4;
+fx.render(scene, camera);
+assert.equal(matrixUpdates, 2, 'The next frame must refresh transforms normally');
+assert.equal(draws[1].emitterX, 7);
+assert.equal(camera.matrixWorld.elements[13], 4);
+
+const draw = renderer.render;
+const previousTarget = new THREE.WebGLRenderTarget(1, 1);
+renderer.setRenderTarget(previousTarget);
+camera.layers.enable(3);
+renderer.autoClearDepth = false;
+for (const failAt of [1, 2]) {
+  draws.length = 0;
+  renderer.render = (...args) => {
+    if (draws.length === failAt) throw new Error('Interrupted bloom');
+    draw(...args);
+  };
+  assert.throws(() => fx.render(scene, camera), /Interrupted bloom/);
+  assert.equal(scene.matrixWorldAutoUpdate, true);
+  assert.equal(scene.background, sky);
+  assert.equal(camera.layers.mask, 9);
+  assert.equal(renderer.autoClear, true);
+  assert.equal(renderer.autoClearDepth, false);
+  assert.equal(clearColor.getHex(), 0x123456);
+  assert.equal(clearAlpha, 0.5);
+  assert.equal(target, previousTarget);
+}
+renderer.render = draw;
+renderer.setRenderTarget(null);
+previousTarget.dispose();
+scene.matrixWorldAutoUpdate = false;
+renderer.autoClear = false;
+clears.length = 0;
+draws.length = 0;
+const beforeManual = matrixUpdates;
+fx.render(scene, camera);
+assert.equal(scene.matrixWorldAutoUpdate, false, 'Respect caller-managed scene transforms');
+assert.equal(matrixUpdates, beforeManual);
+assert.equal(renderer.autoClear, false);
+assert.deepEqual(clears.at(-1), { target: draws[1].target, color: true, depth: false });
+scene.matrixWorldAutoUpdate = true;
+renderer.autoClear = true;
+renderer.autoClearDepth = true;
+camera.layers.set(0);
 
 draws.length = 0;
 fx.setBloom(false); // Biome opt-out leaves the global preference intact.

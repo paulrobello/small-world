@@ -24,7 +24,7 @@ import { disposePortal } from "./portal.js";
 import { resetPBRTextureCache } from "./pbr.js";
 import { catalogSubjectFromInspect } from "./catalog.js";
 import { finalizeWorldHud } from "./world-hud.js";
-import { buildAtmosphereAndTerrain } from "./world/atmosphere.js";
+import { buildAtmosphereAndTerrain, setSunDirection } from "./world/atmosphere.js";
 import { placeFloraAndGroundCover } from "./world/flora-placement.js";
 import { populateFauna } from "./world/fauna-population.js";
 
@@ -206,7 +206,8 @@ export function updateDayNight(t) {
   state.sunLight.intensity = sunBase * sunMul;
   const sunAngle = phase + Math.PI;
   const sunR = 26;
-  state.sunLight.position.set(
+  setSunDirection(
+    state,
     Math.cos(sunAngle) * sunR,
     Math.max(6, Math.sin(sunAngle) * 28 + 8),
     Math.sin(sunAngle * 0.5) * 12 + 4
