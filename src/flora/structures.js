@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { jitterGeo, applyWindSway } from "../util.js";
+import { jitterGeo, applyWindSway, replaceOrWarn } from "../util.js";
 import { withSeededRandom } from "../seed.js";
 import { BLOOM_LAYER } from "../postfx.js";
 import {
@@ -573,7 +573,7 @@ export function lantern(biome) {
     const tetherH = 1.3 + Math.random() * 0.4;
     const tetherMat = pooled("lantern.tether.mat", () =>
       new THREE.MeshStandardMaterial({
-        color: new THREE.Color(biome.cliff).offsetHSL(0, 0, 0.1),
+        vertexColors: true,
         flatShading: true,
         roughness: 1,
       })
@@ -582,13 +582,29 @@ export function lantern(biome) {
     const frame = new THREE.LatheGeometry([
       new THREE.Vector2(0.019, 0),
       new THREE.Vector2(0.014, y - 0.19),
-      new THREE.Vector2(0.106, y - 0.14),
-      new THREE.Vector2(0.095, y - 0.115),
+      new THREE.Vector2(0.124, y - 0.148),
+      new THREE.Vector2(0.079, y - 0.116),
       new THREE.Vector2(0.095, y + 0.115),
-      new THREE.Vector2(0.158, y + 0.122),
-      new THREE.Vector2(0.036, y + 0.182),
+      new THREE.Vector2(0.176, y + 0.105),
+      new THREE.Vector2(0.045, y + 0.182),
       new THREE.Vector2(0, y + 0.208),
     ], 6);
+    const wood = new THREE.Color(biome.cliff).offsetHSL(0, 0, 0.12);
+    const copper = new THREE.Color("#cf743d");
+    const trim = new THREE.Color("#ffd589");
+    const frameTints = [wood, wood, copper, trim, trim, copper, wood, trim];
+    const frameColors = new THREE.BufferAttribute(new Float32Array(frame.attributes.position.count * 3), 3);
+    for (let i = 0; i < frameColors.count; i++) {
+      const c = frameTints[i % frameTints.length];
+      frameColors.setXYZ(i, c.r, c.g, c.b);
+    }
+    frame.setAttribute("color", frameColors);
+    // The opaque paper encloses the middle strip. The last row meets at a point.
+    const trianglesPerSide = 2 * (frameTints.length - 1);
+    frame.setIndex(new THREE.BufferAttribute(frame.index.array.filter((_, i) => {
+      const face = Math.floor(i / 3) % trianglesPerSide;
+      return Math.floor(face / 2) !== 3 && face !== trianglesPerSide - 1;
+    }), 1));
     g.add(new THREE.Mesh(frame, tetherMat));
     const orbGeo = pooled("lantern.orb.geo", () => {
       const geo = new THREE.LatheGeometry([
@@ -608,29 +624,59 @@ export function lantern(biome) {
       return geo;
     });
     const orbMat = pooled("lantern.orb.mat", () => {
-      const glowCol = new THREE.Color(biome.accent);
-      return new THREE.MeshStandardMaterial({
+      const mat = new THREE.MeshStandardMaterial({
         vertexColors: true,
-        emissive: glowCol.clone().multiplyScalar(0.9),
+        emissive: new THREE.Color(biome.accent),
         flatShading: true,
-        roughness: 0.4,
+        roughness: 0.82,
       });
+      mat.defines.USE_UV = "";
+      mat.onBeforeCompile = (shader) => {
+        shader.fragmentShader = replaceOrWarn(shader.fragmentShader, "#include <emissivemap_fragment>", `
+          #include <emissivemap_fragment>
+          float panel = vUv.x * 8.0;
+          float footprint = max(fwidth(panel), 0.001);
+          float seam = abs(fract(panel + 0.5) - 0.5);
+          float rib = (1.0 - smoothstep(0.039, 0.039 + footprint, seam))
+                    * (1.0 - smoothstep(0.04, 0.32, footprint));
+          float core = 1.0 - smoothstep(0.0, 0.5, abs(vUv.y - 0.5));
+          diffuseColor.rgb *= 1.0 - 0.84 * rib;
+          totalEmissiveRadiance *= mix(vec3(0.5, 0.15, 0.04), vec3(1.1, 0.84, 0.65), core)
+                                 * (1.0 - 0.98 * rib);
+        `, "lantern paper");
+      };
+      return mat;
     });
     const orb = new THREE.Mesh(orbGeo, orbMat);
     orb.position.y = y;
     orb.layers.enable(BLOOM_LAYER);
     g.add(orb);
-    const haloGeo = pooled("lantern.halo.geo", () => new THREE.IcosahedronGeometry(0.245, 0));
-    const haloMat = pooled("lantern.halo.mat", () =>
-      new THREE.MeshBasicMaterial({
+    const haloGeo = pooled("lantern.halo.geo", () => new THREE.PlaneGeometry(0.71, 0.71));
+    const haloMat = pooled("lantern.halo.mat", () => {
+      const mat = new THREE.MeshBasicMaterial({
         color: new THREE.Color(biome.accent),
         transparent: true,
-        opacity: 0.12,
+        opacity: 0.17,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-      })
-    );
+      });
+      mat.defines = { USE_UV: "" };
+      mat.onBeforeCompile = (shader) => {
+        shader.vertexShader = replaceOrWarn(shader.vertexShader, "#include <project_vertex>", `
+          vec4 mvPosition = modelViewMatrix[3];
+          mvPosition.xy += position.xy * length(modelViewMatrix[0].xyz);
+          gl_Position = projectionMatrix * mvPosition;
+        `, "lantern billboard");
+        shader.fragmentShader = replaceOrWarn(shader.fragmentShader, "#include <color_fragment>", `
+          vec2 delta = 2.0 * vUv - 1.0;
+          float glow = max(0.0, 1.0 - dot(delta, delta));
+          diffuseColor.a *= glow * glow * glow;
+        `, "lantern falloff");
+      };
+      return mat;
+    });
     const halo = new THREE.Mesh(haloGeo, haloMat);
+    halo.raycast = () => {};
     halo.position.copy(orb.position);
     halo.layers.enable(BLOOM_LAYER);
     g.add(halo);

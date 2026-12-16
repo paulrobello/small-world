@@ -17,7 +17,7 @@ try {
   for (const [kind, id, cold, warm, meshes, triangles] of [
     ['flyer_nest', 'golden', 234, 456, 3, 522],
     ['crystal', 'frozen', 63, 136, 1, 64],
-    ['lantern', 'marsh', 41, 62, 3, 152],
+    ['lantern', 'marsh', 41, 62, 3, 116],
   ]) {
     const biome = BIOMES.find(b => b.id === id);
     const rng = mulberry32(0x2676);
@@ -41,8 +41,21 @@ try {
         assert(second.material.vertexColors && second.material.emissive.r > 0);
         assert.equal(third.material.blending, THREE.AdditiveBlending);
         assert.equal(third.material.depthWrite, false);
+        assert.equal(third.geometry.index.count, 6);
+        assert.equal(third.geometry, next.children[2].geometry);
+        assert.equal(first.geometry.index.count / 3, 66);
+        assert.equal(first.geometry.attributes.color.count, first.geometry.attributes.position.count);
+        for (const [mesh, source, marker] of [
+          [second, THREE.ShaderLib.standard, 'float rib'],
+          [third, THREE.ShaderLib.basic, 'float glow'],
+        ]) {
+          const shader = { ...source };
+          mesh.material.onBeforeCompile(shader);
+          assert(shader.fragmentShader.includes(marker));
+        }
         const ray = new THREE.Raycaster(new THREE.Vector3(0, second.position.y, 2), new THREE.Vector3(0, 0, -1));
         assert.equal(findCatalogSubjectInHits(ray.intersectObject(second))?.subject.key, kind);
+        assert.deepEqual(ray.intersectObject(third), [], 'The halo must not enlarge the photo target');
         return;
       }
       assert(group.children.every(m => m.castShadow));
