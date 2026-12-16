@@ -100,11 +100,12 @@ const leafGeo = leafBatch.geometry;
 const outlines = tree.children.filter(c => c.isInstancedMesh && c.renderOrder === -1);
 assert.equal(outlines.length, 1);
 const [outlineBatch] = outlines;
+assert(outlineBatch.material.color.toArray().every(Number.isFinite), "Outline should accept hex palette entries");
 assert.equal(outlineBatch.castShadow, false);
 assert.equal(outlineBatch.count, 205, 'every leaf should keep its outline');
 assert.deepEqual([...outlineBatch.instanceMatrix.array], leafBatches.flatMap(batch => [...batch.instanceMatrix.array]));
 assert.equal(tree.children.length, 6, 'one trunk, one branch batch, one outline and three fill bands');
-assert.equal(outlineBatch.geometry.index.count, leafGeo.drawRange.count / 4, 'the outline should omit the interior rib grid');
+assert.equal(outlineBatch.geometry.drawRange.count, leafGeo.drawRange.count / 4, 'the outline should omit the interior rib grid');
 assert.equal(leafBatch.instanceColor.count, leafBatch.count);
 assert.ok(new Set(leafBatch.instanceColor.array.filter((_, i) => i % 3 === 0)).size > 1,
   'leaves in a single canopy band should vary in tone');
@@ -138,8 +139,15 @@ const camera = new THREE.PerspectiveCamera(38, 1, 0.03, 400);
 const shadowCamera = new THREE.OrthographicCamera();
 const full = { start: 0, count: 14 * 8 * 6 };
 const orbit = { start: full.count, count: 14 * 4 * 6 };
-assert.equal(leafGeo.index.count, full.count + orbit.count);
-const orbitVertices = new Set(leafGeo.index.array.slice(orbit.start));
+const far = { start: full.count + orbit.count, count: 7 * 2 * 6 };
+assert.equal(leafGeo.index.count, far.start + far.count);
+const renderer = { getCurrentViewport: v => v.set(0, 0, 1600, 1000) };
+const farVertices = new Set(leafGeo.index.array.slice(far.start));
+assert.equal(farVertices.size, 24);
+for (let row = 0; row <= 14; row += 2) {
+  for (const col of [0, 4, 8]) assert(farVertices.has(row * 9 + col));
+}
+const orbitVertices = new Set(leafGeo.index.array.slice(orbit.start, far.start));
 for (let row = 0; row <= 14; row++) {
   for (const col of [0, 4, 8]) {
     assert.ok(orbitVertices.has(row * 9 + col), 'orbit must retain every edge and spine sample');
@@ -150,6 +158,10 @@ function checkDraw(distance, scale, range) {
   tree.updateMatrixWorld(true);
   camera.position.z = distance;
   camera.updateMatrixWorld(true);
+  outlineBatch.onBeforeRender(renderer, null, camera);
+  assert.equal(outlineBatch.geometry.drawRange.count, range === far ? far.count : full.count / 4);
+  outlineBatch.onAfterRender();
+  assert.equal(outlineBatch.geometry.drawRange.start, 0);
   for (const batch of leafBatches) {
     assert.equal(batch.geometry, leafGeo);
     assert.equal(batch.castShadow, true);
@@ -157,14 +169,20 @@ function checkDraw(distance, scale, range) {
     assert.deepEqual(leafGeo.drawRange, orbit, 'shadows should use the 112-triangle grid even up close');
     batch.onAfterShadow(null, batch, camera, shadowCamera, leafGeo, null, null);
     assert.deepEqual(leafGeo.drawRange, full, 'shadow draws must restore shared geometry before color draws');
-    batch.onBeforeRender(null, null, camera, leafGeo);
+    batch.onBeforeRender(renderer, null, camera, leafGeo);
     assert.deepEqual(leafGeo.drawRange, range);
     batch.onAfterRender(null, null, camera, leafGeo);
     assert.deepEqual(leafGeo.drawRange, full, 'shared geometry must be restored for picking');
   }
 }
 checkDraw(4, 1, full);
+checkDraw(20, 1, orbit);
+checkDraw(40, 1, far);
+camera.zoom = 2;
+camera.updateProjectionMatrix();
 checkDraw(40, 1, orbit);
+camera.zoom = 1;
+camera.updateProjectionMatrix();
 checkDraw(40, 5, full);
 checkDraw(4, 1, full);
 const ray = new THREE.Raycaster(new THREE.Vector3(0, tree.userData.obstacleTopY - 0.9, 3), new THREE.Vector3(0, 0, -1));

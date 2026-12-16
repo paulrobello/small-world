@@ -51,7 +51,7 @@ export function tree(biome) {
 }
 
 /**
- * Both levels use the same vertices, normals and wind anchors. The orbit
+ * All levels share vertices, normals and wind anchors. The intermediate
  * grid skips two columns on either flank but retains the narrow central rib.
  * @param {object} profile
  * @returns {THREE.BufferGeometry}
@@ -64,33 +64,59 @@ function buildCanopyLeaf(profile) {
     secondaryRibLift: 0.018,
     secondaryRibFrequency: 8.5,
   });
+  return addLeafDetailRanges(geo, profile.lengthSegs, 9);
+}
+
+/**
+ * Both surfaces follow the same edge and spine samples at island scale.
+ * @param {THREE.BufferGeometry} geo
+ * @param {number} rows
+ * @param {number} stride - vertices per row, 9 for the fill or 3 for the outline
+ */
+function addLeafDetailRanges(geo, rows, stride) {
   const indices = Array.from(geo.index.array);
-  geo.userData.detailCount = indices.length;
-  const columns = [0, 3, 4, 5, 8];
-  for (let row = 0; row < profile.lengthSegs; row++) {
-    for (let i = 1; i < columns.length; i++) {
-      const a = row * 9 + columns[i - 1];
-      const b = row * 9 + columns[i];
-      indices.push(a, a + 9, b, b, a + 9, b + 9);
+  const full = indices.length;
+  function appendGrid(columns, step) {
+    const dy = stride * step;
+    for (let row = 0; row < rows; row += step) {
+      for (let i = 1; i < columns.length; i++) {
+        const a = row * stride + columns[i - 1];
+        const b = row * stride + columns[i];
+        indices.push(a, a + dy, b, b, a + dy, b + dy);
+      }
     }
   }
+  if (stride === 9) {
+    geo.userData.detailCount = full;
+    appendGrid([0, 3, 4, 5, 8], 1);
+  }
+  geo.userData.farStart = indices.length;
+  appendGrid([0, (stride - 1) / 2, stride - 1], 2);
   geo.setIndex(indices);
-  geo.setDrawRange(0, geo.userData.detailCount);
+  geo.setDrawRange(0, full);
   return geo;
 }
 
 const leafViewCenter = new THREE.Vector3();
+const leafViewport = new THREE.Vector4();
 
 /**
  * @this {THREE.InstancedMesh}
  * @param {THREE.Camera} camera
  */
-function selectLeafDetail(_renderer, _scene, camera) {
-  if (!camera.isPerspectiveCamera) return;
-  leafViewCenter.copy(this.boundingSphere.center).applyMatrix4(this.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
-  // A 0.42-unit leaf spans about 5% of the view height at this boundary.
-  const scale = this.matrixWorld.getMaxScaleOnAxis() * camera.projectionMatrix.elements[5];
-  if (-leafViewCenter.z > 4 * scale) useCoarseLeafDetail.call(this);
+function selectLeafDetail(renderer, _scene, camera) {
+  // Sample the common tree origin so all bands and the outline switch together.
+  leafViewCenter.setFromMatrixPosition(this.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+  const depth = camera.isOrthographicCamera ? 1 : Math.max(0.001, -leafViewCenter.z);
+  const pixels = 0.21 * this.matrixWorld.getMaxScaleOnAxis() * camera.projectionMatrix.elements[5]
+    * renderer.getCurrentViewport(leafViewport).height / depth;
+  const { geometry } = this;
+  if (pixels < 21) {
+    const start = geometry.userData.farStart;
+    geometry.setDrawRange(start, geometry.index.count - start);
+  } else if (pixels < 52 && geometry.userData.detailCount) {
+    useCoarseLeafDetail.call(this);
+  }
 }
 
 // Three passes geometry in different argument slots for color and shadow draws.
@@ -98,14 +124,14 @@ function selectLeafDetail(_renderer, _scene, camera) {
 function useCoarseLeafDetail() {
   const { geometry } = this;
   const start = geometry.userData.detailCount;
-  geometry.setDrawRange(start, geometry.index.count - start);
+  geometry.setDrawRange(start, geometry.userData.farStart - start);
 }
 
 // Pooled geometry must be back at full detail for picking and sibling draws.
 /** @this {THREE.InstancedMesh} */
 function restoreLeafDetail() {
   const { geometry } = this;
-  geometry.setDrawRange(0, geometry.userData.detailCount);
+  geometry.setDrawRange(0, geometry.userData.detailCount ?? geometry.userData.farStart);
 }
 
 /**
@@ -243,13 +269,13 @@ export function leafballtree(biome) {
         pos.setY(i, y < 0 ? y * 1.04 : y);
         pos.setZ(i, pos.getZ(i) - 0.006);
       }
-      return geo;
+      return addLeafDetailRanges(geo, leafProfile.lengthSegs, 3);
     });
     const leafOutlineMat = pooled("leafballtree.leaf.outline.mat", () =>
       applyLeafPlateWind(
         new THREE.MeshBasicMaterial({
           name: "leafballtree.leaf.outline.mat",
-          color: palette.outline,
+          color: palette.outline.clone().lerp(new THREE.Color(palette.leaves[0]), 0.32),
           side: THREE.DoubleSide,
           polygonOffset: true,
           polygonOffsetFactor: 1,
@@ -336,6 +362,8 @@ export function leafballtree(biome) {
 
     const outline = makeInstancedLeafBatch(leafOutlineGeo, leafOutlineMat, leafBuckets.flat(), false);
     outline.renderOrder = -1;
+    outline.onBeforeRender = selectLeafDetail;
+    outline.onAfterRender = restoreLeafDetail;
     g.add(outline);
     skipFloraUUIDs(leafBuckets.length - 1);
     const [shadow, mid, light] = palette.leaves.map((color) => new THREE.Color(color));
