@@ -9,7 +9,7 @@
 // they aren't exposed on any object a test can introspect.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BIOMES, BALD_THRESHOLD } from '../src/biomes.js';
+import { BIOMES, SHORT_GRASS_THRESHOLD } from '../src/biomes.js';
 
 globalThis.__APP_VERSION__ = 'test';
 globalThis.window = { location: { search: '' }, matchMedia: () => ({ matches: false }) };
@@ -96,9 +96,9 @@ assert(
   'golden steppe leafballtrees should keep the wider tree placement radius used by former regular trees.'
 );
 assert.equal(
-  BALD_THRESHOLD.golden,
+  SHORT_GRASS_THRESHOLD.golden,
   0.00,
-  'golden steppe grass blade bald/spot percentage should be 0.'
+  'golden steppe should have no short grass patches.'
 );
 assert.equal(golden.edgeAura?.pattern, 'mist', 'golden steppe should have a mist edge aura.');
 

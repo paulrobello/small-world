@@ -3,7 +3,7 @@ import { createNoise2D } from "simplex-noise";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { state, DENSITY_BASE } from "./state.js";
 import { pickGroundPoint } from "./terrain.js";
-import { GRASS_DENSITY, GRASS_HEIGHT, BALD_THRESHOLD } from "./biomes.js";
+import { GRASS_DENSITY, GRASS_HEIGHT, SHORT_GRASS_THRESHOLD } from "./biomes.js";
 import { LOWFX, LOWFX_DENSITY } from "./lowfx.js";
 import { replaceOrWarn } from "./util.js";
 import { GLSL_HASH2_G, GLSL_VALUE_NOISE_G } from "./shaders/noise.js";
@@ -418,7 +418,7 @@ function setUpGrassDetail(mesh, uniforms) {
  * `MAX_DENSITY_MULTIPLIER × biome stock` so the live density slider can raise
  * `mesh.count` past 100% without a regen (see "Live grass density" in
  * CLAUDE.md), and records the placement bounds on `state.grass`.
- * @param {object} biome - biome config; uses `id` (via `GRASS_DENSITY`/`GRASS_HEIGHT`/`BALD_THRESHOLD`), `ground`.
+ * @param {object} biome - biome config; uses `id` (via `GRASS_DENSITY`/`GRASS_HEIGHT`/`SHORT_GRASS_THRESHOLD`), `ground`.
  * @param {(x: number, z: number) => number} heightFn - terrain height sampler.
  * @param {Array<{x:number,z:number,r:number}>} [excludedCircles=[]] - zones with no grass at all (e.g. fairy rings, portal pads).
  * @param {Array<{x:number,z:number,r:number,shortenTo?:number}>} [shortGrassCircles=[]] - zones where grass is shortened, not excluded (fed to `makeFloraShortGrassIndex`).
@@ -465,12 +465,12 @@ export function makeGrassField(
   mesh.frustumCulled = false;
   setUpGrassDetail(mesh, uniforms);
 
-  // Density and clump noise — two independent fields, both seeded by the
+  // Short-patch and clump noise — two independent fields, both seeded by the
   // monkey-patched Math.random inside generateWorld so the patchwork is
   // deterministic from the seed.
-  const densityNoise = createNoise2D();
+  const patchNoise = createNoise2D();
   const clumpNoise = createNoise2D();
-  const baldThreshold = BALD_THRESHOLD[biome.id] ?? 0.18;
+  const patchThreshold = SHORT_GRASS_THRESHOLD[biome.id] ?? 0.18;
   const biomeHeightMul = GRASS_HEIGHT[biome.id] ?? 1.0;
   const shortGrassIndex = makeFloraShortGrassIndex(shortGrassCircles);
 
@@ -481,8 +481,7 @@ export function makeGrassField(
   const e = new THREE.Euler();
   let placed = 0;
   let attempts = 0;
-  // Candidate budget is the configured count * overshoot to absorb the
-  // density-mask rejections. Final placed count lands around count * (1 - reject%).
+  let patchHeight = null;
   const candidateAttempts = Math.floor(count * 5);
   while (placed < count && attempts < candidateAttempts) {
     attempts++;
@@ -509,21 +508,23 @@ export function makeGrassField(
     }
     if (excluded) continue;
 
-    // Density rejection — simplex returns [-1, 1], remap to [0, 1].
-    // Noise frequency 0.55 gives bald patches ~1-2 units across (small,
-    // texture-scale), not the 5-unit patches the old 0.18 scale produced —
-    // valleys and other terrain features no longer line up with whole
-    // bald zones.
-    const d = densityNoise(x * 0.55, z * 0.55) * 0.5 + 0.5;
-    if (d < baldThreshold) continue;
+    const d = patchNoise(x * 0.55, z * 0.55) * 0.5 + 0.5;
+    // Keep the first eligible point, even in a short patch. Finish the old
+    // rejection sequence before rolling its transform so later world RNG
+    // and the number of grass instances stay unchanged.
+    if (patchHeight === null) {
+      v.set(x, y, z);
+      patchHeight = patchThreshold > 0
+        ? 0.4 + 0.6 * THREE.MathUtils.smoothstep(d, patchThreshold * 0.5, patchThreshold + 0.12)
+        : 1;
+    }
+    if (d < patchThreshold) continue;
 
-    // Clump-height modulation — taller blades in lush patches, stubbier in thin.
-    const cN = clumpNoise(x * 0.35, z * 0.35) * 0.5 + 0.5;
+    const cN = clumpNoise(v.x * 0.35, v.z * 0.35) * 0.5 + 0.5;
     const baseScale = 0.7 + Math.random() * 0.7;
-    const heightMul = 0.75 + 0.7 * cN;
-    const floraHeightMul = grassHeightScaleAt(x, z, shortGrassIndex);
-
-    v.set(x, y, z);
+    const heightMul = (0.75 + 0.7 * cN) * patchHeight;
+    const floraHeightMul = grassHeightScaleAt(v.x, v.z, shortGrassIndex);
+    patchHeight = null;
     s.set(baseScale, baseScale * heightMul * biomeHeightMul * floraHeightMul, baseScale);
     e.set(
       (Math.random() - 0.5) * 0.18,

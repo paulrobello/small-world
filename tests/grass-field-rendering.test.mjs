@@ -19,6 +19,28 @@ function field() {
   }
 }
 
+// Seed 12 puts the first candidate inside a formerly bare patch.
+{
+  const points = [];
+  Math.random = mulberry32(12);
+  try {
+    const patch = makeGrassField(biome, (x, z) => {
+      points.push([x, z]);
+      return 0;
+    }, [], [], [], { overshoot: 0.0025, maxDensityMultiplier: 1, initialDensity: 1 });
+    assert.equal(patch.count, 1);
+    assert.equal(points.length, 2, 'Keep the seeded retry for downstream placement.');
+    const m = new THREE.Matrix4();
+    patch.getMatrixAt(0, m);
+    assert.deepEqual([m.elements[12], m.elements[14]], points[0].map(Math.fround));
+    const scale = new THREE.Vector3().setFromMatrixScale(m);
+    assert.ok(scale.y > 0.29 * scale.x && scale.y < 0.75 * scale.x,
+      'The patch should have visible grass shorter than the normal clump minimum.');
+  } finally {
+    Math.random = originalRandom;
+  }
+}
+
 const mesh = field();
 const { index, attributes } = mesh.geometry;
 assert.equal(index.count / 3, 6, 'A crossed tuft should cost six triangles.');

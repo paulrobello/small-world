@@ -482,14 +482,8 @@ export const GRASS_DENSITY = { ashen: 0, desert: 0, frozen: 0, coral: 0, cloud: 
  */
 export const GRASS_HEIGHT = {};
 
-/**
- * Per-biome rejection threshold for the grass density noise. Blades whose
- * underlying noise sample at world XZ falls below this threshold are not
- * placed, producing bald patches. Range [0, 1]; higher = balder. Biomes
- * without an override use 0.18 (light flecking only); sparse/dry biomes
- * raise it so the field reads patchy.
- */
-export const BALD_THRESHOLD = {
+/** Grass noise below this threshold forms short patches. Zero disables them. */
+export const SHORT_GRASS_THRESHOLD = {
   verdant: 0.10,
   golden: 0.00,
   twilight: 0.18,
