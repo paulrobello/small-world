@@ -1,11 +1,11 @@
 import * as THREE from "three";
 import { state } from "../state.js";
-import { jitterGeo, applyWindSway, buildLeafGeo } from "../util.js";
+import { jitterGeo, applyWindSway, buildLeafGeo, replaceOrWarn } from "../util.js";
 import {
   makeMushroomCapPBRMaterial,
   makeMushroomUndersideMaterial,
 } from "../pbr.js";
-import { addCapsuleNeedles, joinFloraParts, skipFloraUUIDs, pooled, applyLeafPlateWind, applyLeafPlateGradient, applyDandylionHeadWind, makeInstancedLeafBatch, shouldCastMicroFloraShadow, getDandylionFloraPalette, makeMushroomStemGeometry, makeMushroomCapGeometry, makeMushroomUndersideGeometry, enableMushroomCapShadowUnderside, addGroveMushroomFamily } from "./_shared.js";
+import { addCapsuleNeedles, joinFloraParts, skipFloraUUIDs, pooled, applyLeafPlateWind, applyDandylionHeadWind, makeInstancedLeafBatch, shouldCastMicroFloraShadow, getDandylionFloraPalette, makeMushroomStemGeometry, makeMushroomCapGeometry, makeMushroomUndersideGeometry, enableMushroomCapShadowUnderside, addGroveMushroomFamily } from "./_shared.js";
 
 /**
  * Builds a dandylion flora specimen: a curved wind-swayable stem, a ring of
@@ -851,12 +851,7 @@ export function beachsucculent(biome) {
     return g;
 }
 /**
- * Builds a berry bush flora specimen: a domed hemisphere of instanced leaf
- * plates (three shade variants plus matching dark outline shells, wind-swept
- * and gradient-shaded via `applyLeafPlateWind`/`applyLeafPlateGradient`) with
- * a random per-bush berry color variant scattered as small glossy spheres
- * poking through the foliage (rejecting placements too close to an existing
- * berry).
+ * Wind-swept leaf rosette and glossy berries share one instanced batch each.
  * @param {object} biome
  * @returns {THREE.Group}
  */
@@ -865,93 +860,63 @@ export function berrybush(biome) {
     const castMicroShadow = shouldCastMicroFloraShadow(biome);
     const palette = biome.leafballTreePalette?.leaves ?? biome.ground;
 
-    // --- Leaf plates (layered dome, like the leafball tree but smaller/bushy) ---
-    const leafMats = [
-      pooled("berrybush.leaf.mat.shadow", () =>
-        applyLeafPlateWind(
-          applyLeafPlateGradient(
-            new THREE.MeshStandardMaterial({
-              color: new THREE.Color(palette[0]).multiplyScalar(0.78),
-              side: THREE.DoubleSide,
-              flatShading: true,
-              roughness: 0.82,
-            }),
-            { tipLift: 0.22, baseShade: 0.25, veinShade: 0.18, sideShade: 0.24 }
-          ),
-          0.14
-        )
-      ),
-      pooled("berrybush.leaf.mat.mid", () =>
-        applyLeafPlateWind(
-          applyLeafPlateGradient(
-            new THREE.MeshStandardMaterial({
-              color: new THREE.Color(palette[1]),
-              side: THREE.DoubleSide,
-              flatShading: true,
-              roughness: 0.78,
-            }),
-            { tipLift: 0.28, baseShade: 0.22, veinShade: 0.16, sideShade: 0.26 }
-          ),
-          0.16
-        )
-      ),
-      pooled("berrybush.leaf.mat.light", () =>
-        applyLeafPlateWind(
-          applyLeafPlateGradient(
-            new THREE.MeshStandardMaterial({
-              color: new THREE.Color(palette[1]).lerp(new THREE.Color(palette[2]), 0.60),
-              side: THREE.DoubleSide,
-              flatShading: true,
-              roughness: 0.82,
-            }),
-            { tipLift: 0.20, baseShade: 0.18, veinShade: 0.14, sideShade: 0.22 }
-          ),
-          0.15
-        )
-      ),
+    const leafColors = [
+      new THREE.Color(palette[0]).multiplyScalar(0.90),
+      new THREE.Color(palette[1]),
+      new THREE.Color(palette[1]).lerp(new THREE.Color(palette[2]), 0.60),
     ];
-
-    // Wider, rounder leaf shape for bush foliage (not the teardrop leaf of the tree)
-    const leafGeo = pooled("berrybush.leaf.geo", () =>
-      buildLeafGeo({
+    const leafMat = pooled("berrybush.leaf.mat", () => {
+      // The two alternate finishes and the outline mesh's geometry/material
+      // used four UUIDs on the first bush of each world.
+      skipFloraUUIDs(4);
+      const mat = applyLeafPlateWind(new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        roughness: 0.78,
+      }), 0.15);
+      mat.defines.USE_UV = "";
+      const wind = mat.onBeforeCompile;
+      mat.onBeforeCompile = (shader) => {
+        wind(shader);
+        shader.fragmentShader = replaceOrWarn(shader.fragmentShader, "#include <color_fragment>", `
+          #include <color_fragment>
+          float across = abs(2.0 * vUv.x - 1.0);
+          float pixel = fwidth(vUv.x);
+          float spine = 1.0 - smoothstep(0.01, 0.04 + pixel, across);
+          float border = smoothstep(0.88, 1.0, across);
+          float detail = 1.0 - smoothstep(0.04, 0.21, pixel);
+          diffuseColor.rgb *= 1.0 + (0.28 * spine - 0.32 * border) * detail;
+        `, "berry leaf veins");
+      };
+      return mat;
+    });
+    const leafGeo = pooled("berrybush.leaf.geo", () => {
+      const geo = buildLeafGeo({
         lengthSegs: 5,
-        widthSegs: 3,
+        widthSegs: 4,
         length: 0.28,
-        maxWidth: 0.165,
+        maxWidth: 0.152,
         minWidth: 0.005,
-        profileExp: 0.55,
-        taperEnd: null,
-        centerLift: 0.028,
-        centerLiftFade: 0.3,
-        tipCurlStrength: 0.040,
-        tipCurlExp: 1.3,
-        edgeCurlStrength: 0.028,
-      })
-    );
-    const leafOutlineGeo = pooled("berrybush.leaf.outline.geo", () => {
-      const geo = leafGeo.clone();
-      const pos = geo.attributes.position;
-      for (let i = 0; i < pos.count; i++) {
-        pos.setX(i, pos.getX(i) * 1.08);
-        pos.setZ(i, pos.getZ(i) - 0.004);
+        profileExp: 0.66,
+        taperEnd: 0.12,
+        centerLift: 0.022,
+        centerLiftFade: 0.55,
+        centerRibLift: 0.008,
+        tipCurlStrength: 0.026,
+        tipCurlExp: 1.6,
+        edgeCurlStrength: 0.024,
+      });
+      const uv = geo.attributes.uv;
+      const colors = new THREE.BufferAttribute(new Float32Array(uv.count * 3), 3);
+      for (let i = 0; i < uv.count; i++) {
+        const u = uv.getX(i), v = uv.getY(i);
+        const edge = Math.abs(2 * u - 1);
+        const light = (0.61 + 0.77 * v) * (1.2 - 0.66 * edge * edge + 0.18 * (u - 0.5));
+        colors.setXYZ(i, light * (0.9 + 0.22 * v), light, light * (1.1 - 0.36 * v));
       }
-      pos.needsUpdate = true;
-      geo.computeVertexNormals();
+      geo.setAttribute("color", colors);
       return geo;
     });
-    const leafOutlineMat = pooled("berrybush.leaf.outline.mat", () =>
-      applyLeafPlateWind(
-        new THREE.MeshBasicMaterial({
-          name: "berrybush.leaf.outline.mat",
-          color: "#0e1e12",
-          side: THREE.DoubleSide,
-          polygonOffset: true,
-          polygonOffsetFactor: 1,
-          polygonOffsetUnits: 1,
-        }),
-        0.14
-      )
-    );
 
     // Bush dome placement: hemisphere centered at (0, 0.30, 0)
     const bushCenter = new THREE.Vector3(0, 0.30, 0);
@@ -960,16 +925,16 @@ export function berrybush(biome) {
     const basis = new THREE.Matrix4();
     const matrix = new THREE.Matrix4();
     const scaleVec = new THREE.Vector3();
-    const leafBuckets = leafMats.map(() => []);
+    const leafBuckets = leafColors.map(() => []);
 
     const orientLeaf = (leaf, normal, shingleLift = 0.08) => {
       const tangentDown = up.clone().sub(normal.clone().multiplyScalar(up.dot(normal)));
       if (tangentDown.lengthSq() < 0.0001) tangentDown.set(0, 0, 1);
       tangentDown.normalize().multiplyScalar(-1);
-      const faceNormal = normal.clone().addScaledVector(tangentDown, shingleLift).normalize();
-      const yAxis = tangentDown.clone().multiplyScalar(-1);
+      const faceNormal = normal.clone().addScaledVector(tangentDown, shingleLift * 0.45).normalize();
+      const yAxis = tangentDown.negate();
       const xAxis = yAxis.clone().cross(faceNormal).normalize();
-      basis.makeBasis(xAxis, yAxis, faceNormal);
+      basis.makeBasis(xAxis, yAxis.crossVectors(faceNormal, xAxis), faceNormal);
       leaf.quaternion.setFromRotationMatrix(basis);
     };
 
@@ -990,7 +955,7 @@ export function berrybush(biome) {
         );
         orientLeaf(leaf, normal, lift);
         leaf.rotateX(0.02 + lift * 0.15);
-        leaf.rotateZ((Math.random() - 0.5) * 0.10);
+        leaf.rotateZ((Math.random() - 0.5) * 0.35);
         const s = scale * (0.90 + Math.random() * 0.20);
         scaleVec.set(s * 0.96, s * 1.12, s);
         matrix.compose(leaf.position, leaf.quaternion, scaleVec);
@@ -1001,7 +966,7 @@ export function berrybush(biome) {
     // Cap cluster — tight rosette with tips converging at center.
     // Use orientLeaf with a tilted normal so the tangent is valid near the pole.
     const capCount = 4;
-    const capY = bushCenter.y + bushRadius.y * 1.18;
+    const capY = bushCenter.y + bushRadius.y * 1.12;
     const capBaseR = 0.02;
     for (let i = 0; i < capCount; i++) {
       const a = (i / capCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.04;
@@ -1017,7 +982,7 @@ export function berrybush(biome) {
         capY,
         bushCenter.z + Math.sin(a) * capBaseR
       );
-      orientLeaf(leaf, capNormal, 0.44);
+      orientLeaf(leaf, capNormal, 0.25);
       const s = 0.45 * (0.92 + Math.random() * 0.16);
       scaleVec.set(s * 0.96, s * 1.12, s);
       matrix.compose(leaf.position, leaf.quaternion, scaleVec);
@@ -1034,7 +999,7 @@ export function berrybush(biome) {
       addLeafRing({
         count: rowCounts[row],
         phi,
-        shell: 1.05 - t * 0.08 + (Math.random() - 0.5) * 0.02,
+        shell: 1.01 - t * 0.07 + (Math.random() - 0.5) * 0.02,
         scale: rowScale,
         matIndex,
         phase: (row % 2) * (Math.PI / rowCounts[row]),
@@ -1042,14 +1007,18 @@ export function berrybush(biome) {
       });
     }
 
-    const outline = makeInstancedLeafBatch(leafOutlineGeo, leafOutlineMat, leafBuckets.flat(), false);
-    skipFloraUUIDs(leafBuckets.length - 1);
-    outline.renderOrder = -1;
-    g.add(outline);
-    for (let i = 0; i < leafBuckets.length; i++) {
-      const leaves = makeInstancedLeafBatch(leafGeo, leafMats[i], leafBuckets[i], castMicroShadow);
-      if (leaves) g.add(leaves);
+    const leaves = makeInstancedLeafBatch(leafGeo, leafMat, leafBuckets.flat(), castMicroShadow);
+    const tint = new THREE.Color();
+    let slot = 0;
+    for (const [band, matrices] of leafBuckets.entries()) {
+      for (const m of matrices) {
+        const variation = 0.12 * Math.sin(19 * m.elements[12] + 31 * m.elements[14]);
+        leaves.setColorAt(slot++, tint.copy(leafColors[band]).multiplyScalar(1 + variation));
+      }
     }
+    g.add(leaves);
+    skipFloraUUIDs(5); // Former leaf and outline batches.
+    g.userData.mergedPreviewParts = 3;
 
     // --- Shiny berries with per-bush color variation ---
     // Pick a berry color variant per bush
@@ -1070,18 +1039,21 @@ export function berrybush(biome) {
       new THREE.MeshStandardMaterial({
         color: berryBaseColor,
         vertexColors: true,
-        roughness: 0.18,
+        emissive: berryBaseColor.clone().multiplyScalar(0.13),
+        roughness: 0.27,
         metalness: 0.05,
       })
     );
     const berryGeo = pooled("berrybush.berry.geo", () => {
-      const geo = new THREE.SphereGeometry(0.038, 8, 6);
+      const radius = 0.046;
+      const geo = new THREE.SphereGeometry(radius, 10, 5);
       const pos = geo.attributes.position;
       const colors = [];
       for (let i = 0; i < pos.count; i++) {
-        const y = pos.getY(i) / 0.038;
-        if (y > 0.99) pos.setY(i, 0.026);
-        const light = y > 0.99 ? 0.25 : 0.93 + y * 0.44;
+        const y = pos.getY(i) / radius;
+        if (y > 0.99) pos.setY(i, radius * 0.61);
+        else if (y > 0.8) pos.setY(i, radius * (i % 2 ? 0.86 : 0.94));
+        const light = y > 0.99 ? 0.13 : 1.14 + y * 0.61;
         colors.push(light, light, light * (1 - y * 0.22));
       }
       geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
@@ -1095,6 +1067,7 @@ export function berrybush(biome) {
     const berryR = 0.37; // just outside the leaf shell so berries read on the surface
     const minBerryGap = 0.15; // minimum distance between berry centers
     const berryPositions = [];
+    const bend = new THREE.Matrix4();
     let berries;
     for (let i = 0; i < berryCount; i++) {
       const a = Math.random() * Math.PI * 2;
@@ -1114,7 +1087,8 @@ export function berrybush(biome) {
       if (berries) skipFloraUUIDs(1);
       else berries = new THREE.InstancedMesh(berryGeo, berryMat, berryCount);
       const bs = 0.85 + Math.random() * 0.20;
-      matrix.makeScale(bs, bs, bs).setPosition(bx, by, bz);
+      matrix.makeRotationY(-a).multiply(bend.makeRotationZ(0.65 * (elev - Math.PI / 2)))
+        .scale(scaleVec.set(bs, bs * 1.06, bs)).setPosition(bx, by, bz);
       berries.setMatrixAt(berryPositions.length - 1, matrix);
     }
     berries.count = berryPositions.length;

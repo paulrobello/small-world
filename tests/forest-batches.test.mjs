@@ -47,12 +47,22 @@ for (const biome of BIOMES.filter(b => b.flora.includes('berrybush'))) {
   const bushes = buildSequence('berrybush', biome, [612, 575, 560, 595]);
   const fruitCounts = [10, 9, 8, 11];
   for (const [i, bush] of bushes.entries()) {
-    assert.equal(bush.children.length, 5);
+    assert.equal(bush.children.length, 2);
     assert(bush.children.every(child => child.isInstancedMesh));
-    const outline = bush.children.find(child => child.renderOrder === -1);
-    assert.equal(outline.count, 66);
-    assert.equal(outline.castShadow, false);
-    const fruit = bush.children.find(child => child.geometry.type === 'SphereGeometry');
+    const [leaves, fruit] = bush.children;
+    assert.equal(leaves.count, 66);
+    assert.equal(leaves.castShadow, biome.shadowLod?.microFloraShadows !== false);
+    assert.equal(leaves.geometry, bushes[0].children[0].geometry);
+    assert.equal(leaves.geometry.index.count / 3, 40);
+    assert.equal(leaves.instanceColor.count, leaves.count);
+    assert(new Set(leaves.instanceColor.array).size > leaves.count);
+    assert.equal(leaves.geometry.attributes.color.count, leaves.geometry.attributes.position.count);
+    const leafShader = { ...THREE.ShaderLib.standard, uniforms: {} };
+    leaves.material.onBeforeCompile(leafShader);
+    assert(leafShader.vertexShader.includes('uLeafPlateWind'));
+    assert(leafShader.fragmentShader.includes('float spine'));
+    assert.equal(bush.userData.mergedPreviewParts, 3);
+    assert.equal(fruit.geometry.index.count / 3, 80);
     assert.equal(fruit.count, fruitCounts[i]);
     assert.equal(fruit.castShadow, biome.shadowLod?.microFloraShadows !== false);
     assert(fruit.material.vertexColors && fruit.geometry.attributes.color);
