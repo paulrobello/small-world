@@ -395,8 +395,8 @@ export function applySporeDrift(material, strength = 0.035) {
 
 /**
  * Patches a material's shaders (via `onBeforeCompile`) to paint animated
- * swirling cloud-wisp bands across a balloon-shaped surface (the volcanic
- * biome's `balloontree` puff), using local-position-based spiral noise.
+ * swirling cloud-wisp bands across each balloon tree puff, using
+ * local-position-based spiral noise.
  * Chains onto any previously-installed `onBeforeCompile`.
  * @param {THREE.Material} material - mutated in place.
  * @param {number} [strength=0.34] - overall wisp visibility/contrast multiplier.
@@ -416,12 +416,19 @@ export function applyBalloonPuffWisps(material, strength = 0.34) {
         "#include <common>",
         `#include <common>
         attribute vec3 aPuffLocal;
-        varying vec3 vBalloonLocalPos;`
+        varying vec3 vBalloonLocalPos;
+        varying vec3 vBalloonTint;`
       )
       .replace(
         "#include <begin_vertex>",
         `#include <begin_vertex>
-        vBalloonLocalPos = aPuffLocal;`
+        vBalloonLocalPos = aPuffLocal;
+        vec3 puffCenter = position - aPuffLocal;
+        float lightSide = smoothstep(-0.85, 0.8, normalize(aPuffLocal).y);
+        float blush = smoothstep(-0.36, 0.36, puffCenter.x + 0.45 * puffCenter.z);
+        vec3 shade = mix(vec3(0.36, 0.52, 0.96), vec3(0.63, 0.42, 0.90), blush);
+        vec3 glow = mix(vec3(0.94, 1.03, 1.06), vec3(1.09, 0.86, 0.85), blush);
+        vBalloonTint = mix(shade, glow, lightSide);`
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -432,6 +439,7 @@ export function applyBalloonPuffWisps(material, strength = 0.34) {
         uniform float uBalloonWispContrast;
         uniform float uBalloonWispShadow;
         varying vec3 vBalloonLocalPos;
+        varying vec3 vBalloonTint;
         float balloonWispSoftNoise(vec3 p) {
           return sin(p.x * 2.1 + p.y * 1.4 - p.z * 1.7) * 0.5 + 0.5;
         }`
@@ -440,8 +448,7 @@ export function applyBalloonPuffWisps(material, strength = 0.34) {
         "#include <color_fragment>",
         `#include <color_fragment>
         {
-          float lightSide = smoothstep(-0.35, 0.32, vBalloonLocalPos.y);
-          diffuseColor.rgb *= mix(vec3(0.79, 0.84, 0.97), vec3(1.04, 1.02, 0.99), lightSide);
+          diffuseColor.rgb *= vBalloonTint;
           float radius = length(vBalloonLocalPos.xz);
           float shell = smoothstep(0.015, 0.22, radius) * (1.0 - smoothstep(0.58, 0.76, radius));
           float drift = uBalloonWispTime * 0.46;
@@ -457,8 +464,8 @@ export function applyBalloonPuffWisps(material, strength = 0.34) {
           float brightWisps = (spiralRibbon * 0.86 + secondaryRibbon * 0.38) * shell * uBalloonWispStrength;
           float shadowWisps = (1.0 - smoothstep(0.20, 0.64, abs(sin(spiralPhase + 1.30))))
             * shell * uBalloonWispStrength;
-          vec3 wispColor = vec3(1.0, 0.985, 0.94);
-          vec3 shadowColor = vec3(0.55, 0.55, 0.62);
+          vec3 wispColor = vec3(1.0, 0.94, 0.86);
+          vec3 shadowColor = vec3(0.35, 0.36, 0.70);
           diffuseColor.rgb = mix(diffuseColor.rgb, shadowColor, shadowWisps * uBalloonWispShadow);
           diffuseColor.rgb = mix(diffuseColor.rgb, wispColor, brightWisps * uBalloonWispContrast);
         }`

@@ -4,6 +4,7 @@
 // which are owned by other concurrent agents.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import * as THREE from 'three';
 import { BIOMES, GRASS_DENSITY } from '../src/biomes.js';
 
 globalThis.__APP_VERSION__ = 'test';
@@ -94,12 +95,42 @@ assert.equal(cloudTethers.length, 1);
 assert.equal(cloudTethers[0].count, 8, 'Each detail puff has its own strand.');
 const puffs = cloudTree.children.filter(c => c.geometry.attributes.aPuffLocal);
 const details = puffs.filter(c => c.material.transparent);
-assert.equal(details.length, 8, 'Translucent details remain individually sortable.');
+assert.equal(details.length, 1, 'Translucent puffs share one depth-sorted draw.');
+const [batch] = details;
+assert.equal(batch.material.opacity, 0.82);
+assert.equal(batch.geometry.index.count, 8 * 80 * 3);
 const solid = puffs.filter(c => !c.material.transparent);
 assert.equal(solid.length, 1, 'Opaque puffs share one draw.');
-assert.equal(solid[0].geometry.index.count, details[0].geometry.index.count * 13);
+assert.equal(solid[0].geometry.index.count, 13 * 80 * 3);
 assert.equal(solid[0].geometry.attributes.aPuffLocal.count, solid[0].geometry.attributes.position.count);
 assert(puffs.every(c => c.castShadow));
+
+// Exercise both the live batch and an independently cloned portal geometry.
+const preview = batch.clone();
+preview.geometry = batch.geometry.clone();
+const camera = new THREE.PerspectiveCamera();
+for (const [mesh, side] of [[batch, 1], [preview, -1]]) {
+  camera.position.set(0, 1.44, 3 * side);
+  camera.lookAt(0, 1.44, 0);
+  camera.updateMatrixWorld();
+  mesh.updateMatrixWorld();
+  mesh.onBeforeRender(null, null, camera);
+  const { index, attributes } = mesh.geometry;
+  const depths = [];
+  for (let offset = 0; offset < index.count; offset += 80 * 3) {
+    const i = index.getX(offset);
+    depths.push(side * (attributes.position.getZ(i) - attributes.aPuffLocal.getZ(i)));
+  }
+  assert.equal(depths.length, 8);
+  assert(depths.every((z, i) => !i || z >= depths[i - 1] - 1e-6));
+  assert(Math.abs(depths[0] + 0.18) < 1e-6 && Math.abs(depths.at(-1) - 0.18) < 1e-6);
+  const version = index.version;
+  mesh.onBeforeRender(null, null, camera);
+  assert.equal(index.version, version, 'An unchanged order needs no index upload.');
+  const ray = new THREE.Raycaster(camera.position, camera.getWorldDirection(new THREE.Vector3()));
+  assert.equal(ray.intersectObject(mesh)[0]?.object, mesh, 'The sorted details remain pickable.');
+}
+assert.notDeepEqual(batch.geometry.index.array, preview.geometry.index.array);
 assert.equal(
   desertTree.children.filter(isTether).length,
   0,

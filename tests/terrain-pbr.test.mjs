@@ -114,6 +114,17 @@ assert.equal(
   'MeshStandardMaterial',
   'terrain PBR details should be skipped for low-FX mode or when the user setting disables them.'
 );
+
+// Sample both sides of a shallow cloud bank at heights reached in normal play.
+const cloud = BIOMES.find((biome) => biome.id === 'cloud');
+const bank = makeTerrain(cloud, (x) => THREE.MathUtils.clamp(x * 0.1, -1.4, 1.4));
+const { color } = bank.geometry.attributes;
+const centerRow = Math.floor(heightSegments / 2) * (widthSegments + 1);
+const trough = new THREE.Color().fromBufferAttribute(color, centerRow + Math.round(widthSegments * 0.25));
+const crest = new THREE.Color().fromBufferAttribute(color, centerRow + Math.round(widthSegments * 0.75));
+assert.ok(trough.b > trough.r + 0.25, 'Cloud hollows should read as cool blue.');
+assert.ok(crest.r > crest.b + 0.1, 'Cloud crests should catch a warm highlight.');
+assert.ok(crest.r > trough.r + 0.4, 'The cloud bank should have distinct low and high tones.');
 state.userSettings.pbrDetails = true;
 
 // Disposal: disposeGroup should dispose the terrain material's PBR

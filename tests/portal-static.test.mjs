@@ -13,7 +13,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import * as THREE from 'three';
 
 installHeadlessGlobals();
-const { createBiomePortal, updatePortalPreview, updatePortalPreviewSettings } = await import('../src/portal.js');
+const { createBiomePortal, disposePortal, updatePortalPreview, updatePortalPreviewSettings } = await import('../src/portal.js');
 const { BIOMES } = await import('../src/biomes.js');
 
 {
@@ -81,6 +81,7 @@ const { BIOMES } = await import('../src/biomes.js');
   const previousTarget = {};
   let activeTarget = previousTarget;
   const closeRenderer = {
+    toneMappingExposure: 2.6,
     getRenderTarget() { return activeTarget; },
     setRenderTarget(target) { activeTarget = target; },
     clear() {},
@@ -96,11 +97,18 @@ const { BIOMES } = await import('../src/biomes.js');
   closeCamera.position.set(x, portal.group.position.y, z + 2);
   updatePortalPreview(portal, closeRenderer, closeCamera, 10);
   assert.deepEqual(renderedFaces, ['front', 'back']);
+  assert.equal(portal.view.material.uniforms.uExposureRatio.value, 1.05 / 2.6,
+    'the source renderer must not overexpose a daylight destination.');
   updatePortalPreview(portal, closeRenderer, closeCamera, 10.001);
   assert.equal(renderedFaces.length, 2, 'a re-render within the throttle interval should be skipped.');
+  closeCamera.rotation.y = Math.PI;
+  updatePortalPreview(portal, closeRenderer, closeCamera, 29.999);
+  assert.equal(renderedFaces.length, 2, 'turning away should skip an otherwise due refresh.');
+  closeCamera.lookAt(portal.group.position);
   updatePortalPreview(portal, closeRenderer, closeCamera, 30);
-  assert.deepEqual(renderedFaces, ['front', 'back', 'front'], 'only the visible side needs a refresh.');
+  assert.deepEqual(renderedFaces, ['front', 'back', 'front'], 'turning back immediately refreshes the visible side.');
   closeCamera.position.copy(portal.group.localToWorld(new THREE.Vector3(0, 0, -2)));
+  closeCamera.lookAt(portal.group.position);
   updatePortalPreview(portal, closeRenderer, closeCamera, 30.001);
   assert.deepEqual(renderedFaces, ['front', 'back', 'front', 'back'], 'crossing bypasses the throttle.');
   assert.equal(activeTarget, previousTarget);
@@ -110,6 +118,37 @@ const { BIOMES } = await import('../src/biomes.js');
   assert.deepEqual(renderedFaces, ['front', 'back'], 'settings invalidate both faces immediately.');
   assert.equal(portal.view.material.uniforms.uFxStrength.value, 0);
   assert.equal(activeTarget, previousTarget);
+  disposePortal(portal);
+}
+
+{
+  const sourceBiome = BIOMES.find((b) => b.id === 'grove');
+  const targetBiome = BIOMES.find((b) => b.id === 'obsidian');
+  const portal = createBiomePortal({ sourceBiome, targetBiome, x: 0, y: 0, z: -4,
+    previewSettings: { portalPreviewFlora: false, portalPreviewFx: false } });
+  const renderer = { toneMappingExposure: 1.05, getRenderTarget() {}, setRenderTarget() {}, clear() {}, render() {} };
+  updatePortalPreview(portal, renderer, new THREE.PerspectiveCamera());
+  assert.equal(portal.view.material.uniforms.uExposureRatio.value, 2.6 / 1.05,
+    'dark destinations retain their exposure with portal FX disabled.');
+  assert.equal(portal.previewScene.getObjectByProperty('isDirectionalLight', true).intensity, 1.4 * targetBiome.sunIntensity);
+  assert.equal(renderer.toneMappingExposure, 1.05, 'the main world exposure must remain unchanged.');
+  disposePortal(portal);
+}
+
+{
+  const targetBiome = BIOMES.find((b) => b.id === 'cloud');
+  const portal = createBiomePortal({ sourceBiome: BIOMES[0], targetBiome, x: 0, y: 0, z: -4, seed: 32 });
+  let puff;
+  portal.previewScene.traverse((node) => {
+    if (node.geometry?.attributes.aPuffLocal) puff = node;
+  });
+  assert.ok(puff, 'the preview fixture must include a balloon tree.');
+  const shader = { uniforms: {}, vertexShader: THREE.ShaderLib.standard.vertexShader,
+    fragmentShader: THREE.ShaderLib.standard.fragmentShader };
+  puff.material.onBeforeCompile(shader);
+  assert.ok(shader.uniforms.uBalloonWispStrength, 'the cloned puff must retain its wisp shader.');
+  assert.equal(puff.material.defines.WIND_LOCAL_HEIGHT, 'aPuffLocal.y');
+  disposePortal(portal);
 }
 
 function installHeadlessGlobals() {

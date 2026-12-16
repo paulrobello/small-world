@@ -10,6 +10,11 @@ import { createNoise2D } from "simplex-noise";
 import { mulberry32 } from "./seed.js";
 import { BIOMES } from "./biomes.js";
 
+/** @param {{darkBiome?: boolean}} biome @returns {number} */
+export function biomeExposure(biome) {
+  return biome.darkBiome ? 2.6 : 1.05;
+}
+
 /** XORed into the world seed before deriving the terrain noise permutation so
  * the terrain noise stream is decorrelated from the placement RNG stream. */
 export const TERRAIN_NOISE_SEED_XOR = 0x5eed5eed;

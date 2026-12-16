@@ -341,7 +341,6 @@ export function makeTerrain(biome, heightFn, worldState = state) {
   const c2 = new THREE.Color(biome.ground[2]);
   const cliffCol = new THREE.Color(biome.cliff);
   const cloudlike = !!biome.cloudlike;
-  const cloudGlow = new THREE.Color(0xffffff);
   const water = biome.water ? new THREE.Color(biome.water) : null;
 
   // first pass — set heights
@@ -360,22 +359,15 @@ export function makeTerrain(biome, heightFn, worldState = state) {
     const z = pos.getZ(i);
     const slope = 1 - Math.abs(geo.attributes.normal.getY(i));
 
-    // height-banded colour
-    const t = THREE.MathUtils.clamp((y + 1.0) / 4.5, 0, 1);
+    // Cloud banks have lower relief and their palette midpoint is the flat rim.
+    const t = cloudlike ? 0.5 + y / 3.3 : THREE.MathUtils.clamp((y + 1.0) / 4.5, 0, 1);
     if (t < 0.5) {
       tmp.copy(c0).lerp(c1, smoothstep(0, 0.5, t));
     } else {
       tmp.copy(c1).lerp(c2, smoothstep(0.5, 1, t));
     }
     if (cloudlike) {
-      // Cloud terrain should stay soft on slopes. Instead of dark cliff bands,
-      // add broad cottony highlights and a lavender-blue low tint.
-      const puff =
-        0.5 +
-        0.5 * Math.sin(x * 0.34 + z * 0.19) *
-        Math.sin(x * 0.12 - z * 0.31);
-      tmp.lerp(cloudGlow, 0.28 + puff * 0.2);
-      tmp.lerp(cliffCol, Math.min(slope * 0.28, 0.18));
+      tmp.lerp(cliffCol, Math.min(slope * 0.75, 0.36));
     } else {
       // Broad, overlapping colour patches break up the flat rim without
       // changing height samples or advancing the placement RNG.

@@ -9,6 +9,7 @@ import { makeSkyDome, makeMountainBackdrop, makeCloudLayer } from "./sky.js";
 import { LOWFX } from "./lowfx.js";
 import { mulberry32 } from "./seed.js";
 import {
+  biomeExposure,
   terrainNoiseFromSeed,
   FLORA_FOOTPRINT,
   FLORA_FOOTPRINT_DEFAULT,
@@ -311,14 +312,24 @@ function isNearPortalPreviewClearance(x, z, r, portalAnchor) {
   return dx * dx + dz * dz < minD * minD;
 }
 
+/** @param {THREE.Material} material */
+function clonePreviewMaterial(material) {
+  // Material.clone() omits the shader patches for puff wisps, snow and leaf shading.
+  const clone = material.clone();
+  clone.onBeforeCompile = material.onBeforeCompile;
+  clone.customProgramCacheKey = material.customProgramCacheKey;
+  if (material.defines) clone.defines = { ...material.defines };
+  return clone;
+}
+
 function clonePreviewObjectUnique(source) {
   const clone = source.clone(true);
   clone.traverse((child) => {
     if (child.geometry) child.geometry = child.geometry.clone();
     if (child.material) {
       child.material = Array.isArray(child.material)
-        ? child.material.map((mat) => mat.clone())
-        : child.material.clone();
+        ? child.material.map(clonePreviewMaterial)
+        : clonePreviewMaterial(child.material);
     }
   });
   return clone;
@@ -428,6 +439,7 @@ function makePortalMaterial(frontTexture, backTexture, settings, targetBiome) {
     uniforms: {
       tPortalFront: { value: frontTexture },
       tPortalBack: { value: backTexture },
+      uExposureRatio: { value: 1 },
       uEdgeColor: { value: new THREE.Color(targetBiome.accent).lerp(new THREE.Color("#fff4db"), 0.58) },
       uTime: { value: 0 },
       uDistortStrength: { value: LOWFX ? 0.00675 : 0.01125 },
@@ -446,6 +458,7 @@ function makePortalMaterial(frontTexture, backTexture, settings, targetBiome) {
     fragmentShader: `
       uniform sampler2D tPortalFront;
       uniform sampler2D tPortalBack;
+      uniform float uExposureRatio;
       uniform vec3 uEdgeColor;
       uniform float uTime;
       uniform float uDistortStrength;
@@ -455,25 +468,28 @@ function makePortalMaterial(frontTexture, backTexture, settings, targetBiome) {
         vec2 p = vUv * 2.0 - 1.0;
         float d = length(p);
         if (d > 1.0) discard;
-        float angle = atan(p.y, p.x);
-        float radialWave = sin(d * 22.0 - uTime * 2.8);
-        float swirlWave = sin(angle * 7.0 + d * 8.0 + uTime * 1.7);
-        float rippleMask = smoothstep(0.32, 0.84, d) * (1.0 - smoothstep(0.94, 1.0, d));
-        vec2 radialDir = p / max(d, 0.001);
-        vec2 tangentDir = vec2(-radialDir.y, radialDir.x);
-        vec2 warpedUv = vUv
-          + radialDir * radialWave * uDistortStrength * rippleMask * uFxStrength
-          + tangentDir * swirlWave * uDistortStrength * 0.42 * rippleMask * uFxStrength;
-        warpedUv = clamp(warpedUv, vec2(0.001), vec2(0.999));
+        vec2 warpedUv = vUv;
+        float rim = 0.0;
+        float glint = 0.0;
+        if (uFxStrength > 0.0 && d > 0.32) {
+          float angle = atan(p.y, p.x);
+          float radialWave = sin(d * 22.0 - uTime * 2.8);
+          float swirlWave = sin(angle * 7.0 + d * 8.0 + uTime * 1.7);
+          float rippleMask = smoothstep(0.32, 0.84, d) * (1.0 - smoothstep(0.94, 1.0, d));
+          vec2 radialDir = p / d;
+          vec2 tangentDir = vec2(-radialDir.y, radialDir.x);
+          warpedUv += (radialDir * radialWave + tangentDir * swirlWave * 0.42) * uDistortStrength * rippleMask;
+          rim = smoothstep(0.78, 0.94, d);
+          glint = smoothstep(0.50, 1.0, swirlWave) * smoothstep(0.85, 0.92, d);
+        }
         vec2 backUv = vec2(1.0 - warpedUv.x, warpedUv.y);
         vec3 col = gl_FrontFacing ? texture2D(tPortalFront, warpedUv).rgb : texture2D(tPortalBack, backUv).rgb;
-        col += (radialWave * 0.5 + 0.5) * 0.035 * rippleMask * uFxStrength;
-        float rim = smoothstep(0.78, 0.94, d);
-        float glint = smoothstep(0.50, 1.0, swirlWave) * smoothstep(0.85, 0.92, d);
         float alpha = 1.0 - smoothstep(0.985, 1.0, d);
-        col = mix(col, uEdgeColor, rim * 0.36 * uFxStrength);
-        col += uEdgeColor * glint * 0.55 * uFxStrength;
+        col = mix(col * uExposureRatio, uEdgeColor, rim * rim * 0.24);
+        col += uEdgeColor * glint * 0.38;
         gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -496,7 +512,8 @@ function makePreviewTerrain(biome, heightFn, size) {
     const y = heightFn(x, z);
     pos.setY(i, y);
     const t = THREE.MathUtils.clamp((y + 1.0) / 4.2, 0, 1);
-    tmp.copy(low).lerp(t < 0.52 ? mid : high, t < 0.52 ? t / 0.52 : (t - 0.52) / 0.48);
+    if (t < 0.52) tmp.copy(low).lerp(mid, t / 0.52);
+    else tmp.copy(mid).lerp(high, (t - 0.52) / 0.48);
     tmp.lerp(cliff, Math.max(0, Math.min(0.32, Math.abs(y) * 0.045)));
     colors[i * 3 + 0] = tmp.r;
     colors[i * 3 + 1] = tmp.g;
@@ -672,14 +689,20 @@ function buildPortalPreviewScene(targetBiome, seed, previewSettings = {}) {
   const rng = mulberry32((seed ^ 0x9e37) >>> 0);
   const { layout, heightFn, portalAnchor } = makePreviewWorldContext(targetBiome, seed);
 
-  previewScene.add(makeSkyDome(targetBiome));
+  const sky = makeSkyDome(targetBiome);
+  if (targetBiome.darkBiome) {
+    // A little reflected sunlight separates the mountain silhouettes from the dark horizon.
+    const { uHorizon, uSunTint } = sky.material.uniforms;
+    uHorizon.value.lerp(uSunTint.value, 0.035);
+  }
+  previewScene.add(sky);
   const mountains = makeMountainBackdrop(targetBiome);
   mountains.position.y -= 2.2;
   previewScene.add(mountains);
   const clouds = makeCloudLayer(targetBiome);
   if (clouds) previewScene.add(clouds);
   previewScene.add(new THREE.HemisphereLight(new THREE.Color(targetBiome.sky), new THREE.Color(targetBiome.ground[0]), 1.5));
-  const sun = new THREE.DirectionalLight(new THREE.Color(targetBiome.sun), 1.4);
+  const sun = new THREE.DirectionalLight(new THREE.Color(targetBiome.sun), 1.4 * (targetBiome.sunIntensity ?? 1));
   sun.position.set(10, 16, 8);
   previewScene.add(sun);
   previewScene.add(makePreviewTerrain(targetBiome, heightFn, layout.planeSize));
@@ -800,11 +823,13 @@ export function createBiomePortal({
 }
 
 const previewCameraLocal = new THREE.Vector3();
+const previewFrustum = new THREE.Frustum();
+const previewProjection = new THREE.Matrix4();
 
 /**
  * Initialize both targets, then refresh the visible face on its timer or
- * immediately when crossing the plane. Beyond the active distance both
- * sides keep their last preview.
+ * immediately when crossing the plane. Offscreen and distant portals
+ * keep their last preview without consuming a refresh interval.
  *
  * @param {Object} portal - portal instance
  * @param {THREE.WebGLRenderer} renderer - renderer to render the preview scenes with
@@ -814,11 +839,20 @@ const previewCameraLocal = new THREE.Vector3();
 export function updatePortalPreview(portal, renderer, camera, nowSeconds = 0) {
   if (!portal || !renderer || !camera) return;
   portal.view.material.uniforms.uTime.value = nowSeconds;
+  // The final output pass applies the source world's exposure to the entire frame.
+  portal.view.material.uniforms.uExposureRatio.value =
+    biomeExposure(portal.targetBiome) / (renderer.toneMappingExposure ?? biomeExposure(portal.sourceBiome));
   if (camera.position.distanceTo(portal.group.position) > PORTAL_ACTIVE_DISTANCE) return;
   const nowMs = nowSeconds * 1000;
   const front = portal.view.worldToLocal(previewCameraLocal.copy(camera.position)).z >= 0;
   if (front === portal.lastRenderFront && nowMs - portal.lastRenderAt < PORTAL_RENDER_INTERVAL_MS) return;
   const initialize = portal.lastRenderAt === -Infinity;
+  if (!initialize) {
+    camera.updateWorldMatrix(true, false);
+    previewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    previewFrustum.setFromProjectionMatrix(previewProjection);
+    if (!previewFrustum.intersectsObject(portal.view)) return;
+  }
   portal.lastRenderAt = nowMs;
   portal.lastRenderFront = front;
 

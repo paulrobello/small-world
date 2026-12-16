@@ -15,17 +15,18 @@ const pbr = settings.pbrDetails;
 const originalRandom = Math.random;
 try {
   settings.pbrDetails = false;
-  const golden = BIOMES.find(b => b.id === 'golden');
-  for (const [variant, cold, warm, preview] of [
+  for (const [variant, cold, warm, preview, id = 'golden'] of [
     ['dandylion', 728, 680, 204],
     ['mushroom', 43, 23, 64],
+    ['balloontree', 3952, 4075, 304, 'cloud'],
   ]) {
+    const biome = BIOMES.find(b => b.id === id);
     const rng = mulberry32(0x2676);
     withIsolatedFloraPool(() => {
       for (const expected of [cold, warm]) {
         let count = 0;
         Math.random = () => { count++; return rng(); };
-        const group = FLORA_BUILDERS[variant](golden);
+        const group = FLORA_BUILDERS[variant](biome);
         assert.equal(count, expected, variant + ' must preserve the world seed stream');
         count = 0;
         group.clone(true).traverse(child => {
@@ -38,7 +39,7 @@ try {
     });
   }
   for (const [variant, id, draws, meshes] of [
-    ['balloontree', 'cloud', 3952, 15],
+    ['balloontree', 'cloud', 3952, 5],
     ['balloontree', 'desert', 865, 2],
     ['fairyring', 'verdant', 372, 5],
     ['bigmushroom', 'golden', 140, 4],
@@ -75,6 +76,8 @@ try {
       assert.equal(canopy.material.defines.WIND_LOCAL_HEIGHT, 'aPuffLocal.y');
       assert.match(shader.vertexShader, /attribute vec3 aPuffLocal;/);
       assert.match(shader.vertexShader, /max\(WIND_LOCAL_HEIGHT, 0\.0\)/);
+      assert.match(shader.vertexShader, /vBalloonTint = mix\(shade, glow, lightSide\)/);
+      assert.match(shader.fragmentShader, /diffuseColor.rgb \*= vBalloonTint/);
       assert.equal(shader.uniforms.uTime, state.windUniforms.uTime);
     }
   }

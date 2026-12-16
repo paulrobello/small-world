@@ -4,6 +4,44 @@ import { BLOOM_LAYER } from "../postfx.js";
 import { pooled, applyBalloonPuffWisps, joinFloraParts, skipFloraUUIDs } from "./_shared.js";
 import { GLSL_HASH_FLOAT } from "../shaders/noise.js";
 
+// Sort whole translucent puffs back to front in one draw. Three calls
+// onBeforeRender before updating modelViewMatrix, including for portal cameras.
+class BalloonPuffBatch extends THREE.Mesh {
+  /** @param {BalloonPuffBatch} source @param {boolean} recursive */
+  copy(source, recursive) {
+    super.copy(source, recursive);
+    this.puffs = source.puffs.map(puff => ({ ...puff }));
+    return this;
+  }
+
+  /** @param {THREE.WebGLRenderer} _renderer @param {THREE.Scene} _scene @param {THREE.Camera} camera */
+  onBeforeRender(_renderer, _scene, camera) {
+    const view = this.modelViewMatrix.multiplyMatrices(camera.matrixWorldInverse, this.matrixWorld).elements;
+    const puffs = this.puffs;
+    for (let i = 0; i < puffs.length; i++) {
+      const puff = puffs[i];
+      const { x, y, z } = puff.center;
+      puff.depth = x * view[2] + y * view[6] + z * view[10];
+      let j = i;
+      while (j > 0 && puffs[j - 1].depth > puff.depth) {
+        puffs[j] = puffs[j - 1];
+        j--;
+      }
+      puffs[j] = puff;
+    }
+    const index = this.geometry.index;
+    let changed = false;
+    for (let i = 0; i < puffs.length; i++) {
+      const { indices } = puffs[i];
+      const offset = i * indices.length;
+      if (index.array[offset] === indices[0]) continue;
+      index.array.set(indices, offset);
+      changed = true;
+    }
+    if (changed) index.needsUpdate = true;
+  }
+}
+
 /**
  * Builds a whimsical "balloon tree" — a thin trunk topped with clustered puff
  * spheres. Under `biome.cloudlike`, swaps to pale ribbon-decorated trunk styling
@@ -54,15 +92,11 @@ export function balloontree(biome) {
           depthWrite: false,
         })
       );
-      for (const side of [-1, 1]) {
-        const ribbon = new THREE.Mesh(
-          new THREE.PlaneGeometry(0.012, trunkH * 0.94, 1, 3),
-          ribbonMat
-        );
-        ribbon.position.set(side * trunkTopR * 0.72, trunkH * 0.52, 0.002);
-        ribbon.rotation.y = side * 0.18;
-        g.add(ribbon);
-      }
+      const ribbons = [-1, 1].map(side => new THREE.PlaneGeometry(0.012, trunkH * 0.94, 1, 3)
+        .rotateY(side * 0.18)
+        .translate(side * trunkTopR * 0.72, trunkH * 0.52, 0.002));
+      g.add(new THREE.Mesh(joinFloraParts(ribbons), ribbonMat));
+      skipFloraUUIDs(1);
     }
     const puffMat = pooled("balloontree.puff.mat", () =>
       applyBalloonPuffWisps(
@@ -130,24 +164,24 @@ export function balloontree(biome) {
       const matrix = new THREE.Matrix4();
       const rotation = new THREE.Quaternion();
       const scale = new THREE.Vector3(1, 1, 1);
-      let tethers;
+      const details = [];
+      const centers = [];
+      let tethers, batch;
       for (let i = 0; i < detailPuffs; i++) {
         const r = 0.055 + Math.random() * 0.055;
-        const puff = new THREE.Mesh(
-          jitterGeo(new THREE.IcosahedronGeometry(r, 1), r * 0.08),
-          detailPuffMat
-        );
-        // Translucent puffs need independent depth sorting.
-        puff.geometry.setAttribute("aPuffLocal", puff.geometry.attributes.position);
+        const puff = jitterGeo(new THREE.IcosahedronGeometry(r, 1), r * 0.08);
+        puff.setAttribute("aPuffLocal", puff.attributes.position.clone());
+        if (batch) skipFloraUUIDs(1);
+        else batch = new BalloonPuffBatch(puff, detailPuffMat);
         const a = (i / detailPuffs) * Math.PI * 2 + Math.random() * 0.32;
         const ring = 0.18 + Math.random() * 0.38;
-        puff.position.set(
+        const center = new THREE.Vector3(
           Math.cos(a) * ring,
           trunkH + 0.34 + Math.random() * 0.56,
           Math.sin(a) * ring
         );
-        puff.castShadow = true;
-        g.add(puff);
+        centers.push(center);
+        details.push(puff.translate(center.x, center.y, center.z));
 
         if (i === 0) {
           tethers = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.006, 0.004, 1, 5), tetherMat, detailPuffs);
@@ -155,12 +189,21 @@ export function balloontree(biome) {
         } else {
           skipFloraUUIDs(2);
         }
-        const delta = puff.position.clone().sub(tetherRoot);
+        const delta = center.clone().sub(tetherRoot);
         scale.y = delta.length();
         rotation.setFromUnitVectors(yAxis, delta.normalize());
-        matrix.compose(puff.position.clone().lerp(tetherRoot, 0.5), rotation, scale);
+        matrix.compose(center.clone().lerp(tetherRoot, 0.5), rotation, scale);
         tethers.setMatrixAt(i, matrix);
       }
+      const stride = details[0].index.count;
+      batch.geometry = joinFloraParts(details);
+      const index = batch.geometry.index.setUsage(THREE.DynamicDrawUsage);
+      batch.puffs = centers.map((center, i) => ({
+        center, depth: 0, indices: index.array.slice(i * stride, (i + 1) * stride),
+      }));
+      batch.castShadow = true;
+      g.add(batch);
+      g.userData.mergedPreviewParts = detailPuffs; // One ribbon plus all but one detail puff.
     }
     const satellitePuffs = biome.cloudlike ? 5 + Math.floor(Math.random() * 4) : 0;
     for (let i = 0; i < satellitePuffs; i++) {

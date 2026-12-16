@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import {
+  biomeExposure,
   terrainNoiseFromSeed,
   terrainAmpFor,
   WATER_SURFACE_Y,
@@ -101,7 +102,7 @@ export async function buildAtmosphereAndTerrain({ worldState, worldScene, biome,
   // colours. Boost hemi/sun/accent + nudge tone-mapping exposure to lift
   // the whole frame without changing the moody palette.
   const dark = !!biome.darkBiome;
-  if (worldState.renderer) worldState.renderer.toneMappingExposure = dark ? 2.6 : 1.05;
+  if (worldState.renderer) worldState.renderer.toneMappingExposure = biomeExposure(biome);
 
   const hemi = new THREE.HemisphereLight(
     new THREE.Color(biome.sky),
