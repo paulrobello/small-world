@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { createNoise2D } from "simplex-noise";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { state, DENSITY_BASE } from "./state.js";
+import { state, DENSITY_BASE, GRASS_DENSITY_BASE } from "./state.js";
+import { mulberry32 } from "./seed.js";
 import { pickGroundPoint } from "./terrain.js";
 import { GRASS_DENSITY, GRASS_HEIGHT, SHORT_GRASS_THRESHOLD } from "./biomes.js";
 import { LOWFX, LOWFX_DENSITY } from "./lowfx.js";
@@ -13,16 +14,10 @@ const MAX_PUSHERS = 40;
 const PUSHER_GRID_SIZE = 32;
 const PUSH_RADIUS_SCALE = 0.9;
 
-/**
- * Upper bound on the user's grass-density slider, expressed as a multiplier
- * on a biome's stock instance count. Sets how much headroom `makeGrassField`
- * pre-allocates so the density slider can go past 100% without a regen. The
- * slider labels 100% as the preferred lush look (internally a 25× multiplier
- * on biome stock); slider max 300% corresponds to a 75× internal multiplier,
- * so this constant matches that.
- * @type {number}
- */
-export const MAX_DENSITY_MULTIPLIER = 75;
+/** The slider reserves up to 300% for live changes without regeneration. */
+export const MAX_DENSITY_MULTIPLIER = 3 * GRASS_DENSITY_BASE;
+// Earlier worlds generated 75× stock before placing flowers and fauna.
+const LEGACY_GRASS_CAPACITY = 75;
 
 const _lowfxScale = (n) => (LOWFX ? Math.max(1, Math.round(n * LOWFX_DENSITY)) : n);
 const _coverScale = (n, gain = 1) =>
@@ -351,8 +346,9 @@ export function makeGrassMaterial(biome, opts = {}) {
  * @param {(x: number, z: number) => number} noise - seeded clump noise
  * @param {THREE.Vector2} windDir
  * @param {number} [scale] - compensate for the smaller inspect-mode disc
+ * @param {(index: number) => () => number} [randomFor] - random source for each slot
  */
-export function tintGrassField(mesh, count, noise, windDir, scale = 1) {
+export function tintGrassField(mesh, count, noise, windDir, scale = 1, randomFor = () => Math.random) {
   const matrices = mesh.instanceMatrix.array;
   const colors = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
@@ -361,8 +357,9 @@ export function tintGrassField(mesh, count, noise, windDir, scale = 1) {
     const along = x * windDir.x + z * windDir.y;
     const across = z * windDir.x - x * windDir.y;
     // Preserve both per-blade rolls in the seeded world-generation stream.
-    const warmth = noise(along * 0.055, across * 0.13) + (Math.random() - 0.5) * 0.32;
-    const value = 0.88 + Math.random() * 0.24;
+    const random = randomFor(i);
+    const warmth = noise(along * 0.055, across * 0.13) + (random() - 0.5) * 0.32;
+    const value = 0.88 + random() * 0.24;
     colors[i * 3] = value * (1.05 + warmth * 0.52);
     colors[i * 3 + 1] = value * (1.0 + warmth * 0.21);
     colors[i * 3 + 2] = value * (1.0 - warmth * 0.24);
@@ -456,6 +453,9 @@ export function makeGrassField(
   // mesh.count between 0 and the allocated maximum.
   const maxCount = Math.ceil(nominalCount * (opts.maxDensityMultiplier ?? MAX_DENSITY_MULTIPLIER));
   const count = maxCount;
+  const legacySlots = nominalCount * LEGACY_GRASS_CAPACITY;
+  const extraRandom = mulberry32(state.currentSeed ^ 0x67726173);
+  const randomFor = (index) => index < legacySlots ? Math.random : extraRandom;
 
   const { blade, material: mat, uniforms } = makeGrassMaterial(biome);
 
@@ -485,7 +485,8 @@ export function makeGrassField(
   const candidateAttempts = Math.floor(count * 5);
   while (placed < count && attempts < candidateAttempts) {
     attempts++;
-    const p = pickGroundPoint(1.0, { visualRadius: true });
+    const random = randomFor(placed);
+    const p = pickGroundPoint(1.0, { visualRadius: true, random });
     const x = p.x;
     const z = p.z;
     const y = heightFn(x, z);
@@ -521,15 +522,15 @@ export function makeGrassField(
     if (d < patchThreshold) continue;
 
     const cN = clumpNoise(v.x * 0.35, v.z * 0.35) * 0.5 + 0.5;
-    const baseScale = 0.7 + Math.random() * 0.7;
+    const baseScale = 0.7 + random() * 0.7;
     const heightMul = (0.75 + 0.7 * cN) * patchHeight;
     const floraHeightMul = grassHeightScaleAt(v.x, v.z, shortGrassIndex);
     patchHeight = null;
     s.set(baseScale, baseScale * heightMul * biomeHeightMul * floraHeightMul, baseScale);
     e.set(
-      (Math.random() - 0.5) * 0.18,
-      Math.random() * Math.PI * 2,
-      (Math.random() - 0.5) * 0.18
+      (random() - 0.5) * 0.18,
+      random() * Math.PI * 2,
+      (random() - 0.5) * 0.18
     );
     q.setFromEuler(e);
     m.compose(v, q, s);
@@ -549,10 +550,10 @@ export function makeGrassField(
   // Per-instance attributes (wind seed, color) are sized to the allocated
   // slot count so any future `mesh.count` raise still has valid data.
   const windSeeds = new Float32Array(maxPlaced);
-  for (let i = 0; i < maxPlaced; i++) windSeeds[i] = Math.random();
+  for (let i = 0; i < maxPlaced; i++) windSeeds[i] = randomFor(i)();
   blade.setAttribute("aWindSeed", new THREE.InstancedBufferAttribute(windSeeds, 1));
 
-  tintGrassField(mesh, maxPlaced, clumpNoise, uniforms.uWindDir.value);
+  tintGrassField(mesh, maxPlaced, clumpNoise, uniforms.uWindDir.value, 1, randomFor);
 
   // Apply the user's initial height multiplier (the uniform default is
   // 1.0, but settings may have been persisted from a previous session).

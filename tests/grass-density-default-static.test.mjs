@@ -1,4 +1,4 @@
-// Protected invariant: GRASS_DENSITY_BASE (25) is defined once in state.js
+// Protected invariant: GRASS_DENSITY_BASE (50) is defined once in state.js
 // and reused (imported, not re-declared) everywhere a grass-density baseline
 // is needed, including the density-slider preallocation headroom in grass.js.
 import assert from 'node:assert/strict';
@@ -17,7 +17,7 @@ const uiSource = readFileSync(new URL('../src/ui/settings-panel.js', import.meta
 
 assert.equal(
   GRASS_DENSITY_BASE,
-  25,
+  50,
   'GRASS_DENSITY_BASE should be canonically defined once in src/state.js.'
 );
 
@@ -35,8 +35,8 @@ assert.equal(
 
 assert.equal(
   MAX_DENSITY_MULTIPLIER,
-  75,
-  'Grass field preallocation should match the density slider max of 300% × 25 = 75.'
+  150,
+  'Grass field preallocation should match the density slider max of 300% × 50 = 150.'
 );
 
 assert(
@@ -56,3 +56,13 @@ assert(
     && storageSource.includes('state.userSettings.grassDensityBase = GRASS_DENSITY_BASE;'),
   'Saved grass-density settings should migrate from the previous baseline so existing users also get the doubled grass density.'
 );
+
+const { loadSettings } = await import('../src/ui/storage.js');
+for (const percent of [0, 50, 100, 200, 300]) {
+  globalThis.localStorage = {
+    getItem: () => JSON.stringify({ grassDensityBase: 25, grassDensity: 25 * percent / 100 }),
+  };
+  loadSettings();
+  assert.equal(state.userSettings.grassDensity, 50 * percent / 100);
+}
+delete globalThis.localStorage;

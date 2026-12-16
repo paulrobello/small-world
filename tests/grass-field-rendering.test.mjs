@@ -19,6 +19,26 @@ function field() {
   }
 }
 
+// The old 200% and new 100% must draw identical blades, including wind and tint.
+{
+  const sample = (options) => {
+    Math.random = mulberry32(0x2676);
+    try {
+      const grass = makeGrassField(biome, () => 0, [], [], [], { overshoot: 0.01, ...options });
+      return {
+        count: grass.count,
+        matrices: grass.instanceMatrix.array.slice(0, grass.count * 16),
+        colors: grass.instanceColor.array.slice(0, grass.count * 3),
+        wind: grass.geometry.attributes.aWindSeed.array.slice(0, grass.count),
+        nextRoll: Math.random(),
+      };
+    } finally {
+      Math.random = originalRandom;
+    }
+  };
+  assert.deepEqual(sample({}), sample({ maxDensityMultiplier: 75, initialDensity: 50 }));
+}
+
 // Seed 12 puts the first candidate inside a formerly bare patch.
 {
   const points = [];

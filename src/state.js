@@ -26,7 +26,7 @@ export const DENSITY_BASE = 76;
  * slider maps to this internal multiplier unit). Single source of truth for
  * `src/state.js`, `src/ui/storage.js`, and `src/ui.js` — see ARC-007 in AUDIT.md.
  */
-export const GRASS_DENSITY_BASE = 25;
+export const GRASS_DENSITY_BASE = 50;
 /** Canonical baseline for the grass height settings slider, same contract as `GRASS_DENSITY_BASE`. */
 export const GRASS_HEIGHT_BASE = 0.96;
 

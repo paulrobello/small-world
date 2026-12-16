@@ -111,10 +111,12 @@ export function makeHeightFn(noise2D, layout, amp = 3.0) {
  * @param {number} [maxRadiusFrac=0.88] - fraction of each island's radius to sample within
  * @param {Object} [opts]
  * @param {Object} [opts.layout] - layout to sample from (defaults to `state.currentLayout`)
+ * @param {() => number} [opts.random] - isolated placement stream
  * @param {boolean} [opts.visualRadius] - sample within `visualRadius` instead of the physical `radius`
  * @returns {{x: number, z: number}} world XZ coordinates
  */
 export function pickGroundPoint(maxRadiusFrac = 0.88, opts = {}) {
+  const random = opts.random ?? Math.random;
   const centers = (opts.layout ?? state.currentLayout).centers;
   const radiusFor = (c) => opts.visualRadius ? (c.visualRadius ?? c.radius) : c.radius;
   const areaWeight = (c) => {
@@ -125,7 +127,7 @@ export function pickGroundPoint(maxRadiusFrac = 0.88, opts = {}) {
 
   let sum = 0;
   for (const c of centers) sum += areaWeight(c);
-  let r = Math.random() * sum;
+  let r = random() * sum;
   let chosen = centers[0];
   for (const c of centers) {
     r -= areaWeight(c);
@@ -133,8 +135,8 @@ export function pickGroundPoint(maxRadiusFrac = 0.88, opts = {}) {
   }
 
   const shape = chosen.shape ?? { kind: "round" };
-  const ang = Math.random() * Math.PI * 2;
-  const rad = Math.sqrt(Math.random()) * radiusFor(chosen) * maxRadiusFrac;
+  const ang = random() * Math.PI * 2;
+  const rad = Math.sqrt(random()) * radiusFor(chosen) * maxRadiusFrac;
 
   if (shape.kind === "oblong") {
     // Sample in the same stretched local frame used by islandFalloff().
