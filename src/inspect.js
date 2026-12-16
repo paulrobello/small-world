@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { state } from "./state.js";
+import { makeBird, pickBirdColor, stepBirdWings } from "./birds.js";
 import { BIOMES } from "./biomes.js";
 import { WILDFLOWER_PALETTES } from "./biomes.js";
 import { makeCreature, makeCaterpillar, stepCreature, makeRingTrail } from "./fauna.js";
@@ -84,6 +85,7 @@ const CREATURE_VARIANTS = [
   { name: "burrower", kind: "creature",    build: (biome, opts = {}) => makeCreature(biome, { ...opts, burrower: true }) },
   { name: "caterpillar", kind: "caterpillar", build: (biome, opts = {}) => makeCaterpillar(biome, opts) },
   { name: "snail",       kind: "caterpillar", build: (biome, opts = {}) => makeCaterpillar(biome, { ...opts, kind: "snail" }) },
+  { name: "bird", kind: "bird", build: (biome, opts = {}) => makeBird(opts.color ?? pickBirdColor(biome)) },
 ];
 
 /**
@@ -709,6 +711,10 @@ function spawnSpecimen(scene) {
     const lift = _liftForFlora(c);
     c.position.set(0, lift, 0);
     scene.add(c);
+  } else if (variant.kind === "bird") {
+    c.group.position.y = 0.45;
+    stepBirdWings(c, 0, 2.5);
+    scene.add(c.group);
   } else if (variant.kind === "caterpillar") {
     state.caterpillars.push(c);
     // Lift so the head's bottom sphere clears the disc.
@@ -969,6 +975,8 @@ export function stepInspect(dt, t) {
   }
   if (water) {
     stepWater(_specimen.children[0], useDt, useT);
+  } else if (_specimenKind === "bird") {
+    stepBirdWings(_specimen, useDt, 2.5);
   } else if (_specimenKind === "caterpillar") {
     stepInspectCaterpillar(_specimen, useDt);
   } else {

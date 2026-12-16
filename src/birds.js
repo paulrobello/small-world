@@ -7,78 +7,134 @@ import { integrateVelocity, capVelocitySpeed, orientToVelocity } from "./fauna/s
 // ─────────────────────────────────────────────────────────────────────────────
 // Birds — small bodies + flapping wings, flocking with boid behaviour
 // ─────────────────────────────────────────────────────────────────────────────
+/** Wing coordinates relative to the shoulder, with the hub first. */
+const wing = [
+  [0.17, 0.044, 0.01],
+  [0, 0, 0.08], [0.15, 0.025, 0.10], [0.30, 0.018, 0.058],
+  [0.42, -0.02, -0.05], [0.30, 0, -0.042], [0.34, -0.014, -0.108],
+  [0.22, 0, -0.076], [0.23, -0.01, -0.131], [0, 0, -0.075],
+];
+
 /**
- * Build a single bird body with two hinged wing pivots for flap animation.
- * @param {THREE.ColorRepresentation} color - shared body/wing material color.
- * @returns {{group: THREE.Group, body: THREE.Mesh, wings: THREE.Group[], velocity: THREE.Vector3, flapPhase: number, flapSpeed: number}}
- *   `wings` are the two pivot groups (`stepFlock` rotates `.rotation.z` on each to flap).
+ * @param {THREE.ColorRepresentation} color - flock plumage
+ * @returns {{group: THREE.Group, body: THREE.Mesh, velocity: THREE.Vector3, flapPhase: number, flapSpeed: number}}
  */
 export function makeBird(color) {
   const group = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     flatShading: true,
-    roughness: 0.6,
+    roughness: 0.72,
     side: THREE.DoubleSide,
   });
-
-  // Object3D.lookAt faces +Z. Warm the breast while keeping the back and
-  // flight feathers in the flock's palette.
   const plumage = new THREE.Color(color);
-  const breast = plumage.clone().lerp(new THREE.Color(0xffe4bb), 0.36);
-  const bodyGeo = jitterGeo(new THREE.IcosahedronGeometry(0.1, 0), 0.015);
-  bodyGeo.scale(0.85, 0.78, 2.0);
-  const pos = bodyGeo.attributes.position;
-  const colors = new THREE.BufferAttribute(new Float32Array(pos.count * 3), 3);
+  const breast = plumage.clone().lerp(new THREE.Color(0xffe4bb), 0.52);
+  const tip = plumage.clone().multiplyScalar(0.46);
+  const shoulder = plumage.clone().lerp(breast, 0.24);
+  group.userData.inspect = { category: "creature", variant: "bird", color: plumage.getHexString() };
+
+  const geo = jitterGeo(new THREE.IcosahedronGeometry(0.1, 0), 0.015);
+  geo.scale(0.99, 0.96, 1.85);
+  const positions = Array.from(geo.attributes.position.array);
+  const indices = Array.from(geo.index.array);
+  const colors = [];
   const tint = new THREE.Color();
-  for (let i = 0; i < pos.count; i++) {
-    const bib = THREE.MathUtils.smoothstep(pos.getZ(i) * 0.4 - pos.getY(i), 0.01, 0.10);
-    tint.copy(plumage).lerp(breast, bib);
-    colors.setXYZ(i, tint.r, tint.g, tint.b);
+  for (let i = 0; i < positions.length; i += 3) {
+    const bib = THREE.MathUtils.smoothstep(positions[i + 2] * 0.4 - positions[i + 1], -0.01, 0.09);
+    colors.push(...tint.lerpColors(plumage, breast, bib).toArray());
   }
-  bodyGeo.setAttribute("color", colors);
-  const body = new THREE.Mesh(bodyGeo, mat);
-  body.castShadow = true;
-  group.add(body);
 
-  // A cambered fan with a swept tip and three scalloped flight feathers.
-  const wingGeo = new THREE.BufferGeometry();
-  wingGeo.setAttribute("position", new THREE.Float32BufferAttribute([
-    0.17, 0.044, 0.01,
-    0.00, 0.00, 0.08,  0.15, 0.025, 0.10,  0.30, 0.018, 0.058,
-    0.42, -0.02, -0.05,  0.30, 0.0, -0.042,  0.34, -0.014, -0.108,
-    0.22, 0.0, -0.076,  0.23, -0.01, -0.131,  0.0, 0.0, -0.075,
-  ], 3));
-  const tip = plumage.clone().multiplyScalar(0.52);
-  const shoulder = plumage.clone().lerp(breast, 0.19);
-  const paint = [shoulder, plumage, shoulder, shoulder, tip, plumage, tip, plumage, tip, plumage];
-  wingGeo.setAttribute("color", new THREE.Float32BufferAttribute(paint.flatMap((c) => c.toArray()), 3));
-  const indices = [];
-  for (let i = 1; i <= 9; i++) indices.push(0, i, i === 9 ? 1 : i + 1);
-  wingGeo.setIndex(indices);
-  wingGeo.computeVertexNormals();
-
-  const wings = [];
+  const detail = [];
+  // These five parts consume the UUIDs of the old wing geometry, hinges and meshes.
+  const head = new THREE.SphereGeometry(0.096, 10, 5).translate(0, 0.048, 0.123);
+  const bill = new THREE.ConeGeometry(0.032, 0.079, 5, 1, true).rotateX(Math.PI / 2)
+    .scale(1.12, 0.7, 1).translate(0, 0.033, 0.231);
+  const eye = new THREE.SphereGeometry(1, 8, 2, 0, 2 * Math.PI, 0, Math.PI / 2)
+    .rotateX(Math.PI / 2).scale(0.037, 0.041, 0.021).translate(0, 0, 0.084);
+  const pupil = new THREE.CircleGeometry(0.023, 9).translate(-0.006, 0, 0.106);
+  const glint = new THREE.CircleGeometry(0.0075, 5).translate(-0.012, 0.008, 0.107);
+  /** @param {THREE.BufferGeometry} part @param {THREE.Color} shade @param {number} side */
+  function append(part, shade, side = 1) {
+    const start = positions.length / 3;
+    const attr = part.attributes.position;
+    for (let i = 0; i < attr.count; i++) {
+      positions.push(side * attr.getX(i), attr.getY(i), attr.getZ(i));
+      const bib = part === head ? 1 - THREE.MathUtils.smoothstep(attr.getY(i), -0.03, 0.044) : 0;
+      colors.push(...tint.lerpColors(shade, breast, bib).toArray());
+    }
+    for (const index of part.index.array) detail.push(start + index);
+  }
+  append(head, plumage);
+  append(bill, new THREE.Color(0xffac36));
+  const white = new THREE.Color(0xfff9ec);
+  const ink = new THREE.Color(0x18152a);
+  for (const part of [eye, pupil, glint]) {
+    part.rotateY(0.59).translate(0, 0.058, 0.123);
+  }
   for (const side of [-1, 1]) {
-    const pivot = new THREE.Group();
-    pivot.position.set(0, 0.025, 0);
-    group.add(pivot);
-
-    const w = new THREE.Mesh(wingGeo, mat);
-    w.scale.x = side;
-    w.castShadow = true;
-    pivot.add(w);
-    wings.push(pivot);
+    append(eye, white, side);
+    append(pupil, ink, side);
+    append(glint, white, side);
+    const start = positions.length / 3;
+    positions.push(0, 0, -0.075, side * 0.088, 0.024, -0.29, 0, 0.012, -0.222);
+    colors.push(...plumage.toArray(), ...tip.toArray(), ...shoulder.toArray());
+    detail.push(start, start + 1, start + 2);
   }
 
+  // Two relative morphs encode the cosine and sine terms of a rigid rotation.
+  // Three applies the same pose to rendering, shadow depth and ray intersections.
+  const fold = new Float32Array(positions.length + 6 * wing.length);
+  const lift = new Float32Array(fold.length);
+  const paint = [shoulder, plumage, shoulder, shoulder, tip, plumage, tip, plumage, tip, plumage];
+  for (const side of [-1, 1]) {
+    const start = positions.length / 3;
+    wing.forEach(([x, y, z], i) => {
+      fold.set([-side * x, -y, 0], positions.length);
+      lift.set([-side * y, x, 0], positions.length);
+      positions.push(side * x, y + 0.025, z);
+      colors.push(...paint[i].toArray());
+      if (i) indices.push(start, start + i, start + (i === wing.length - 1 ? 1 : i + 1));
+    });
+  }
+  geo.setIndex(indices.concat(detail));
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geo.deleteAttribute("normal");
+  geo.computeVertexNormals();
+  geo.morphTargetsRelative = true;
+  geo.morphAttributes.position = [new THREE.BufferAttribute(fold, 3), new THREE.BufferAttribute(lift, 3)];
+  // Negative lift on the downstroke exceeds Three's default additive morph bounds.
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.025, 0), 0.44);
+  geo.boundingBox = new THREE.Box3(new THREE.Vector3(-0.43, -0.35, -0.30), new THREE.Vector3(0.43, 0.31, 0.28));
+  const body = new THREE.Mesh(geo, mat);
+  body.castShadow = true;
+  // Under four pixels across the head, retain just the torso and moving wings.
+  const viewport = new THREE.Vector4();
+  const center = new THREE.Vector3();
+  const silhouetteCount = indices.length;
+  body.onBeforeRender = (renderer, _scene, camera) => {
+    center.setFromMatrixPosition(body.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+    const depth = Math.max(0.001, -center.z);
+    const pixels = 0.096 * body.matrixWorld.getMaxScaleOnAxis() * renderer.getCurrentViewport(viewport).height
+      * camera.projectionMatrix.elements[5] / (camera.isOrthographicCamera ? 1 : depth);
+    geo.setDrawRange(0, pixels < 4 ? silhouetteCount : geo.index.count);
+  };
+  group.add(body);
   return {
     group,
     body,
-    wings,
     velocity: new THREE.Vector3(),
     flapPhase: Math.random() * Math.PI * 2,
     flapSpeed: 22 + Math.random() * 10,
   };
+}
+
+/** @param {ReturnType<typeof makeBird>} bird @param {number} dt @param {number} speed */
+export function stepBirdWings(bird, dt, speed) {
+  bird.flapPhase = (bird.flapPhase + dt * (bird.flapSpeed + speed * 1.5)) % (Math.PI * 2);
+  const angle = Math.sin(bird.flapPhase) * 0.85 - 0.15;
+  bird.body.morphTargetInfluences[0] = 1 - Math.cos(angle);
+  bird.body.morphTargetInfluences[1] = Math.sin(angle);
 }
 
 /**
@@ -261,12 +317,6 @@ export function stepFlock(flock, dt) {
 
     orientToVelocity(b.group, pos, b.velocity, _flockTarget);
 
-    // flap — left/right wings mirrored
-    const flapRate = b.flapSpeed + sp * 1.5;
-    // Multiplying absolute time by changing speed causes sudden phase jumps.
-    b.flapPhase = (b.flapPhase + dt * flapRate) % (Math.PI * 2);
-    const flap = Math.sin(b.flapPhase);
-    b.wings[0].rotation.z = -flap * 0.85 + 0.15;
-    b.wings[1].rotation.z =  flap * 0.85 - 0.15;
+    stepBirdWings(b, dt, sp);
   }
 }
