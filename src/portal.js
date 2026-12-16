@@ -166,6 +166,8 @@ function makePortalRenderTarget(name) {
     depthBuffer: true,
     stencilBuffer: false,
   });
+  // r187 no longer allocates the temporary Texture and TextureSource UUIDs.
+  skipFloraUUIDs(2);
   rt.texture.name = name;
   rt.texture.colorSpace = THREE.SRGBColorSpace;
   return rt;

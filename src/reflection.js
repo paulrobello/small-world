@@ -18,6 +18,8 @@ export function makeWaterReflection(_biome) {
     LOWFX || MIDFX ? 128 : 256,
     { depthBuffer: false }
   );
+  // Preserve the two temporary UUIDs consumed by pre-r187 render targets.
+  for (let i = 0; i < 8; i++) Math.random();
   const scene = new THREE.Scene();
 
   let domeClone = null;
