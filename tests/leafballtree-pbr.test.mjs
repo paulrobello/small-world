@@ -33,6 +33,7 @@ globalThis.document = {
 const { state } = await import('../src/state.js');
 const { BIOMES } = await import('../src/biomes.js');
 const { FLORA_BUILDERS, withIsolatedFloraPool } = await import('../src/flora.js');
+const { skipFloraUUIDs } = await import('../src/flora/_shared.js');
 const { makeLeafballTreeTrunkPBRMaterial, makeLeafballTreeLeafPBRMaterial } = await import('../src/pbr.js');
 
 state.userSettings.pbrDetails = true;
@@ -59,7 +60,29 @@ assert.equal(
 assert.equal(trunk.material.specularIntensity, 0.46, 'leafballtree bark PBR should be strong enough to read under inspect lighting.');
 assert.equal(trunk.material.normalScale.x, 0.90, 'leafballtree bark PBR normal strength should read under inspect lighting.');
 
-const leafBatch = tree.children.find((c) => c.isInstancedMesh && c.renderOrder !== -1);
+const branches = tree.children.find(c => c.isInstancedMesh && c.material === trunk.material);
+assert.equal(branches.count, 5);
+assert.equal(branches.castShadow, true);
+for (const wood of [trunk, branches]) {
+  const { color, position } = wood.geometry.attributes;
+  assert.equal(color.count, position.count);
+  assert.ok(color.getX(0) > color.getZ(0), 'the bark warms toward the tips');
+  assert.ok(color.getX(0) !== color.getX(1), 'bark grain should vary around the circumference');
+}
+const branchMatrix = new THREE.Matrix4();
+const canopyOffset = tree.userData.obstacleTopY - 2.25;
+for (let i = 0; i < branches.count; i++) {
+  branches.getMatrixAt(i, branchMatrix);
+  const root = new THREE.Vector3(0, -0.5, 0).applyMatrix4(branchMatrix);
+  const tip = new THREE.Vector3(0, 0.5, 0).applyMatrix4(branchMatrix);
+  assert.ok(Math.abs(Math.hypot(root.x, root.z) - 0.03) < 1e-6);
+  assert.ok(Math.abs(root.y - (1.10 + canopyOffset + i * 0.025)) < 1e-6);
+  assert.ok(Math.abs(Math.hypot(tip.x, tip.z) - 0.62) < 1e-6);
+  assert.ok(Math.abs(tip.y - (1.34 + canopyOffset + (i % 2) * 0.10)) < 1e-6);
+}
+const leafBatches = tree.children.filter(c => c.geometry.userData.detailCount);
+assert.equal(leafBatches.length, 3);
+const [leafBatch] = leafBatches;
 assert(leafBatch, 'leafballtree should build at least one visible (non-outline) leaf batch.');
 assert.equal(
   leafBatch.material.type,
@@ -74,9 +97,13 @@ assert.equal(leafBatch.material.normalScale.x, 0.72, 'leafballtree leaf PBR norm
 // resolution, and centerRibLift/secondaryRibLift should visibly displace
 // vertices along the leaf's local z-axis so ribs read beyond the texture.
 const leafGeo = leafBatch.geometry;
-const outlineBatch = tree.children.find((c) => c.isInstancedMesh && c.renderOrder === -1);
-assert.equal(outlineBatch.count, leafBatch.count, 'outline and fill should cover the same leaves');
-assert.deepEqual(outlineBatch.instanceMatrix.array, leafBatch.instanceMatrix.array);
+const outlines = tree.children.filter(c => c.isInstancedMesh && c.renderOrder === -1);
+assert.equal(outlines.length, 1);
+const [outlineBatch] = outlines;
+assert.equal(outlineBatch.castShadow, false);
+assert.equal(outlineBatch.count, 205, 'every leaf should keep its outline');
+assert.deepEqual([...outlineBatch.instanceMatrix.array], leafBatches.flatMap(batch => [...batch.instanceMatrix.array]));
+assert.equal(tree.children.length, 6, 'one trunk, one branch batch, one outline and three fill bands');
 assert.equal(outlineBatch.geometry.index.count, leafGeo.drawRange.count / 4, 'the outline should omit the interior rib grid');
 assert.equal(leafBatch.instanceColor.count, leafBatch.count);
 assert.ok(new Set(leafBatch.instanceColor.array.filter((_, i) => i % 3 === 0)).size > 1,
@@ -123,7 +150,7 @@ function checkDraw(distance, scale, range) {
   tree.updateMatrixWorld(true);
   camera.position.z = distance;
   camera.updateMatrixWorld(true);
-  for (const batch of tree.children.filter(c => c.isInstancedMesh && c.renderOrder !== -1)) {
+  for (const batch of leafBatches) {
     assert.equal(batch.geometry, leafGeo);
     assert.equal(batch.castShadow, true);
     batch.onBeforeShadow(null, batch, camera, shadowCamera, leafGeo, null, null);
@@ -178,10 +205,11 @@ withIsolatedFloraPool(() => {
     preview.traverse(child => {
       if (child.geometry) child.geometry = child.geometry.clone();
       if (child.material) child.material = child.material.clone();
-      if (child.isInstancedMesh && child.renderOrder !== -1) {
+      if (child.geometry?.userData.detailCount) {
         assert.deepEqual(child.geometry.drawRange, full, 'detached previews must draw a single surface');
       }
     });
+    skipFloraUUIDs(5 * original.userData.mergedPreviewParts);
     assert.equal(rolls, 244, 'portal clone should preserve the seeded stream');
   } finally {
     Math.random = random;

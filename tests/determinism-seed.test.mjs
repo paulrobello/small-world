@@ -225,6 +225,13 @@ async function runSubprocessAssertions() {
   assert.deepEqual([world.creatureCount, world.beeCount, world.flowerSpotCount], [28, 4, 90]);
   assert.equal(world.creaturePositions.split('|')[0], '-11.13599,-16.69620');
 
+  // Obsidian previews Verdant Grove, including its ferns and tree crowns.
+  const forest = runProbeSubprocess('589a', '--portal');
+  assert.equal(forest.status, 0, forest.stderr);
+  const obsidian = JSON.parse(forest.stdout);
+  assert.equal(obsidian.creatureCount, 19);
+  assert.equal(obsidian.creaturePositions.split('|')[0], '-10.22164,20.20731');
+
   const run1 = runProbeSubprocess(sameSeed);
   const run2 = runProbeSubprocess(sameSeed);
   const runOther = runProbeSubprocess(otherSeed);

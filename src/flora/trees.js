@@ -109,6 +109,24 @@ function restoreLeafDetail() {
 }
 
 /**
+ * Paint the grain in straight cylinder space before bending the trunk.
+ * @param {THREE.CylinderGeometry} geometry
+ * @returns {THREE.CylinderGeometry}
+ */
+function paintLeafballBark(geometry) {
+  const { position } = geometry.attributes;
+  const colors = new THREE.BufferAttribute(new Float32Array(position.count * 3), 3);
+  for (let i = 0; i < position.count; i++) {
+    const t = 0.5 + position.getY(i) / geometry.parameters.height;
+    const angle = Math.atan2(position.getZ(i), position.getX(i));
+    const grain = Math.sin(3 * angle + 1.6 * t) * 0.11 + Math.cos(5 * angle - 3 * t) * 0.06;
+    const light = 0.78 + 0.17 * t + grain + 0.05 * Math.sin(t * 8 + angle);
+    colors.setXYZ(i, light + 0.08 * t, light, light * (1.08 - 0.18 * t));
+  }
+  return geometry.setAttribute("color", colors);
+}
+
+/**
  * Builds a large rounded canopy tree assembled from hundreds of individually
  * oriented, instanced leaf plates (plus matching outline plates and 5 support
  * branches) arranged in concentric rings over a hemisphere, shingled so upper
@@ -117,8 +135,8 @@ function restoreLeafDetail() {
  * @param {object} biome - Biome config; passed to `getLeafballTreePalette` for
  *   trunk/leaf/outline tints, and to `shouldUseLeafballCanopyShadowProxy` to decide
  *   whether the per-leaf instances cast shadows or a single low-cost proxy volume does.
- * @returns {THREE.Group} Mesh-local group (trunk + branches + instanced leaf/outline
- *   batches, one per leaf-material bucket). `userData.obstacleTopY` is the canopy's
+ * @returns {THREE.Group} Mesh-local group (trunk, instanced branches, a single
+ *   outline batch and three leaf bands). `userData.obstacleTopY` is the canopy's
  *   top world-Y offset above ground, consumed by the air-passing obstacle filter.
  */
 export function leafballtree(biome) {
@@ -133,10 +151,8 @@ export function leafballtree(biome) {
       })
     );
     const trunkGeo = pooled("leafballtree.trunk.geo", () => {
-      const geo = new THREE.CylinderGeometry(0.12, 0.24, 1.45, 12, 12).translate(0, 0.725, 0);
+      const geo = paintLeafballBark(new THREE.CylinderGeometry(0.12, 0.24, 1.45, 12, 12)).translate(0, 0.725, 0);
       const pos = geo.attributes.position;
-      const colors = new Float32Array(pos.count * 3);
-      const ringCount = 7;
       for (let i = 0; i < pos.count; i++) {
         const y = pos.getY(i);
         const t = y / 1.45;
@@ -144,16 +160,7 @@ export function leafballtree(biome) {
         const taperTwist = Math.sin(t * Math.PI * 2.2) * 0.026;
         pos.setX(i, pos.getX(i) + bend);
         pos.setZ(i, pos.getZ(i) + taperTwist);
-        // Bark-ring shading: horizontal bands with soft edges.
-        const ring = 0.5 + 0.5 * Math.sin(t * ringCount * Math.PI * 2);
-        const band = 0.82 + ring * 0.18;
-        // Slight per-vertex noise to break up uniformity.
-        const noise = 0.96 + Math.sin(pos.getX(i) * 13.7 + pos.getZ(i) * 9.3) * 0.04;
-        colors[i * 3] = band * noise;
-        colors[i * 3 + 1] = band * noise;
-        colors[i * 3 + 2] = band * noise;
       }
-      geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
       geo.computeVertexNormals();
       return geo;
     });
@@ -327,14 +334,10 @@ export function leafballtree(biome) {
       if (row >= earlyRowPhaseOffsets.length) staggerPhase += Math.PI / rowCounts[row];
     }
 
-    for (let i = 0; i < leafBuckets.length; i++) {
-      const outline = makeInstancedLeafBatch(leafOutlineGeo, leafOutlineMat, leafBuckets[i]);
-      if (outline) {
-        outline.castShadow = false;
-        outline.renderOrder = -1;
-        g.add(outline);
-      }
-    }
+    const outline = makeInstancedLeafBatch(leafOutlineGeo, leafOutlineMat, leafBuckets.flat(), false);
+    outline.renderOrder = -1;
+    g.add(outline);
+    skipFloraUUIDs(leafBuckets.length - 1);
     const [shadow, mid, light] = palette.leaves.map((color) => new THREE.Color(color));
     const leafTint = new THREE.Color();
     const warmth = new THREE.Color();
@@ -365,23 +368,28 @@ export function leafballtree(biome) {
       g.add(makeLeafballCanopyShadowProxy(canopyCenter, canopyRadius));
     }
 
-    const branchGeo = pooled("leafballtree.branch.geo", () => new THREE.CylinderGeometry(0.045, 0.075, 1, 6));
+    const branchGeo = pooled("leafballtree.branch.geo", () =>
+      paintLeafballBark(new THREE.CylinderGeometry(0.045, 0.075, 1, 6))
+    );
+    const branches = new THREE.InstancedMesh(branchGeo, trunkMat, 5);
+    const branchRotation = new THREE.Quaternion();
     const yAxis = new THREE.Vector3(0, 1, 0);
     const branchReach = 0.62;
     const minLeafMotionGap = 0.20;
     const branchTipRadius = Math.min(branchReach, canopyRadius.x - minLeafMotionGap);
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2 + 0.24;
+    for (let i = 0; i < branches.count; i++) {
+      const a = (i / branches.count) * Math.PI * 2 + 0.24;
       const start = new THREE.Vector3(0.03 * Math.cos(a), 1.10 + canopyYOffset + i * 0.025, 0.03 * Math.sin(a));
       const end = new THREE.Vector3(Math.cos(a) * branchTipRadius, 1.34 + canopyYOffset + (i % 2) * 0.10, Math.sin(a) * branchTipRadius);
       const delta = end.clone().sub(start);
-      const branch = new THREE.Mesh(branchGeo, trunkMat);
-      branch.position.copy(start).add(end).multiplyScalar(0.5);
-      branch.quaternion.setFromUnitVectors(yAxis, delta.clone().normalize());
-      branch.scale.set(1, delta.length(), 1);
-      branch.castShadow = true;
-      g.add(branch);
+      scaleVec.set(1, delta.length(), 1);
+      branchRotation.setFromUnitVectors(yAxis, delta.normalize());
+      branches.setMatrixAt(i, matrix.compose(start.lerp(end, 0.5), branchRotation, scaleVec));
     }
+    branches.castShadow = true;
+    g.add(branches);
+    skipFloraUUIDs(branches.count - 1);
+    g.userData.mergedPreviewParts = (leafBuckets.length - 1) + (branches.count - 1);
     g.userData.obstacleTopY = 2.25 + canopyYOffset;
     return g;
 }

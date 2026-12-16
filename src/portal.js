@@ -570,9 +570,10 @@ function makePreviewFlora(targetBiome, rng, heightFn, layout, portalAnchor) {
       const builder = FLORA_BUILDERS[kind] ?? FLORA_BUILDERS.rock;
       const original = builder(targetBiome);
       const obj = clonePreviewObjectUnique(original);
-      // Each removed clone consumed five UUIDs from the source world's seed:
-      // the object, its default geometry/material and their unique replacements.
-      skipFloraUUIDs(5 * (original.userData.mergedPreviewParts ?? 0));
+      // Cloned groups used one UUID. Each mesh also created a default
+      // geometry and material and their unique replacements.
+      const { mergedPreviewParts = 0, mergedPreviewGroups = 0 } = original.userData;
+      skipFloraUUIDs(5 * mergedPreviewParts + mergedPreviewGroups);
       disposeUnpooledPreviewOriginal(original, pool);
       obj.position.set(p.x, makePreviewFloraGroundY(kind, scaleMul, p.x, p.z, heightFn), p.z);
       obj.rotation.y = rng() * Math.PI * 2;

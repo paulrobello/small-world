@@ -323,7 +323,7 @@ function readFloraSrc() {
   assert.match(floraSrc, /function getLeafballOutlineColor\(leaves, trunk\)/);
   assert.match(floraSrc, /color: palette\.outline/);
   assert.match(floraSrc, /polygonOffset: true/);
-  assert.match(floraSrc, /const outline = makeInstancedLeafBatch\(leafOutlineGeo, leafOutlineMat, leafBuckets\[i\]\)/);
+  assert.match(floraSrc, /const outline = makeInstancedLeafBatch\(leafOutlineGeo, leafOutlineMat, leafBuckets\.flat\(\), false\)/);
   assert.match(floraSrc, /outline\.renderOrder = -1/);
   assert.ok(floraSrc.indexOf('const outline = makeInstancedLeafBatch') < floraSrc.indexOf('const leaves = makeInstancedLeafBatch'));
 }

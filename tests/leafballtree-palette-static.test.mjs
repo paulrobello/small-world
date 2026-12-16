@@ -170,10 +170,8 @@ assert.equal(
 const proxyTree = withIsolatedFloraPool(() => FLORA_BUILDERS.leafballtree(verdant));
 const directTree = withIsolatedFloraPool(() => FLORA_BUILDERS.leafballtree(golden));
 
-// renderOrder -1 marks the always-shadowless outline batches added in their
-// own loop before the (shadow-toggling) fill-leaf batches, so exclude them
-// to isolate the leaf batches the LOD flag actually affects.
-const proxyLeafBatches = proxyTree.children.filter((c) => c.isInstancedMesh && c.renderOrder !== -1);
+// Only the fill geometry carries the two detail levels.
+const proxyLeafBatches = proxyTree.children.filter((c) => c.geometry.userData.detailCount);
 const proxyShadowProxy = proxyTree.children.find((c) => c.isMesh && !c.isInstancedMesh && c.material.colorWrite === false);
 assert(proxyShadowProxy, 'Leafball tree should add a dedicated invisible shadow-proxy mesh when the LOD is enabled.');
 assert.equal(
@@ -186,7 +184,7 @@ assert(
   'Leafball tree canopies should keep visible leaf batches but turn off their own shadow casting when the proxy is enabled.'
 );
 
-const directLeafBatches = directTree.children.filter((c) => c.isInstancedMesh && c.renderOrder !== -1);
+const directLeafBatches = directTree.children.filter((c) => c.geometry.userData.detailCount);
 const directShadowProxy = directTree.children.find((c) => c.isMesh && !c.isInstancedMesh && c.material.colorWrite === false);
 assert.equal(
   directShadowProxy,

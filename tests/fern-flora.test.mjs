@@ -5,7 +5,9 @@
 // (not the old cone-blade generator), and castShadow follows
 // shouldCastMicroFloraShadow per biome instead of always being on.
 import assert from 'node:assert/strict';
+import { Matrix4, Raycaster, Vector3 } from 'three';
 import { BIOMES } from '../src/biomes.js';
+import { mulberry32 } from '../src/seed.js';
 
 globalThis.__APP_VERSION__ = 'test';
 globalThis.window = { location: { search: '' }, matchMedia: () => ({ matches: false }) };
@@ -47,23 +49,90 @@ assert.equal(
   'Verdant grove should opt out of real shadow-map shadows for dense micro-flora.'
 );
 
-// Build a real fern group and inspect the fronds instead of grepping the
-// builder's source text.
-const fernGroup = withIsolatedFloraPool(() => FLORA_BUILDERS.fern(verdant));
-const fronds = fernGroup.children.filter((c) => c.isGroup);
-assert(fronds.length >= 5, 'Fern should build at least five fronds.');
+// These seed-1 values predate batching and cover both empty and warm pools.
+const fernGroup = withIsolatedFloraPool(() => {
+  const original = Math.random;
+  try {
+    Math.random = mulberry32(1);
+    const first = FLORA_BUILDERS.fern(verdant);
+    assert.equal(Math.random(), 0.21286837034858763);
+    const second = FLORA_BUILDERS.fern(verdant);
+    assert.equal(Math.random(), 0.19948053429834545);
+    assert.deepEqual(first.children.map(c => c.count), [5, 61]);
+    assert.deepEqual(second.children.map(c => c.count), [7, 85]);
+    assert.equal(first.children[1].geometry, second.children[1].geometry);
+    return first;
+  } finally {
+    Math.random = original;
+  }
+});
 
-const frondParts = fronds[0].children;
-const stem = frondParts.find((c) => c.geometry.type === 'CylinderGeometry');
-assert(stem, 'Fern fronds should each have a stem built from a cylinder, not the old cone-blade generator.');
+const [stem, leaflets] = fernGroup.children;
+assert(stem.isInstancedMesh && leaflets.isInstancedMesh, 'Two batches per plant.');
+assert.equal(fernGroup.userData.mergedPreviewGroups, stem.count);
+assert.equal(fernGroup.userData.mergedPreviewParts, 2 * (stem.count - 1));
+assert.equal(stem.geometry.type, 'CylinderGeometry');
 assert.equal(stem.material.flatShading, false, 'Fern stem should be smooth-shaded.');
+assert(leaflets.material.vertexColors);
+const { color, position, uv } = leaflets.geometry.attributes;
+const vertexAt = (u, v) => {
+  for (let i = 0; i < uv.count; i++) {
+    if (uv.getX(i) === u && uv.getY(i) === v) return i;
+  }
+  assert.fail(`Missing leaf vertex at ${u}, ${v}`);
+};
+const midrib = vertexAt(0.5, 0.5);
+const tip = vertexAt(0.5, 1);
+assert(color.getY(tip) > color.getY(vertexAt(0.5, 0)), 'Leaf tips should be brighter than their bases.');
+assert(color.getY(midrib) > color.getY(midrib + 1), 'The central vein should catch the light.');
+assert(position.getZ(tip) > 2 * position.getZ(midrib), 'The leaf should curl toward its tip.');
+for (const mesh of [stem, leaflets]) {
+  const shader = { uniforms: {}, vertexShader: '#include <common>\n#include <begin_vertex>' };
+  mesh.material.onBeforeCompile(shader);
+  assert(shader.uniforms.uWindStrength.value > 0, 'Each batch needs wind sway.');
+}
 
-const leaflets = frondParts.find((c) => c.isInstancedMesh);
-assert(fronds.every((f) => f.children.length === 2), 'One stem and one leaflet batch per frond.');
-assert([11, 13].includes(leaflets.count), 'Five or six pairs plus a tip.');
-const matrices = leaflets.instanceMatrix.array;
-assert(matrices[4] * matrices[20] < 0, 'Paired leaflets should lean in opposite directions.');
-assert(matrices.at(-3) > matrices[13], 'The tip should sit above the first pair.');
+// Recover each leaflet in its own stem's coordinate system.
+let index = 0;
+for (let i = 0; i < stem.count; i++) {
+  const inverse = new Matrix4();
+  stem.getMatrixAt(i, inverse);
+  inverse.invert();
+  const start = index;
+  const local = new Matrix4();
+  let lastHeight = -0.5;
+  while (index < leaflets.count) {
+    leaflets.getMatrixAt(index++, local);
+    local.premultiply(inverse);
+    const height = local.elements[13];
+    assert(height > lastHeight);
+    if (height > 0.3) {
+      assert(Math.abs(height - 0.4) < 1e-5, 'Tip attaches at 90% of the stem.');
+      break;
+    }
+    lastHeight = height;
+    const lean = local.elements[4];
+    leaflets.getMatrixAt(index++, local);
+    local.premultiply(inverse);
+    assert(Math.abs(local.elements[13] - height) < 1e-5 && local.elements[4] * lean < 0,
+      'Paired leaflets should lean in opposite directions at the same height.');
+  }
+  assert([11, 13].includes(index - start), 'Five or six pairs plus a tip.');
+}
+assert.equal(index, leaflets.count);
+const leaf = new Matrix4();
+leaflets.getMatrixAt(0, leaf);
+const center = new Vector3();
+const indices = leaflets.geometry.index.array;
+const triangle = Math.floor(indices.indexOf(midrib) / 3) * 3;
+for (const vertex of indices.slice(triangle, triangle + 3)) {
+  center.add(new Vector3().fromBufferAttribute(position, vertex));
+}
+center.divideScalar(3).applyMatrix4(leaf);
+const normal = new Vector3(0, 0, 1).transformDirection(leaf);
+const ray = new Raycaster(center.clone().add(normal), normal.negate());
+assert(ray.intersectObject(fernGroup).some(hit => hit.object === leaflets && hit.instanceId === 0),
+  'Picking should still resolve the first leaf in its plant.');
 
 const castMicroShadow = shouldCastMicroFloraShadow(verdant);
 assert.equal(
@@ -79,9 +148,10 @@ assert(
 
 const { disposeGroup } = await import('../src/state.js');
 let released = 0;
+stem.addEventListener('dispose', () => released++);
 leaflets.addEventListener('dispose', () => released++);
-disposeGroup(fernGroup, { skip: new Set([leaflets.geometry, leaflets.material]) });
-assert.equal(released, 1, 'Release instance buffers even when pooled resources survive.');
+disposeGroup(fernGroup, { skip: new Set([stem.geometry, stem.material, leaflets.geometry, leaflets.material]) });
+assert.equal(released, 2, 'Release both instance buffers even when pooled resources survive.');
 
 // Same shadow-LOD contract for dandylion and berrybush, which share the
 // helper with fern.

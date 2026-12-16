@@ -532,18 +532,29 @@ export function fern(biome) {
         1.0
       )
     );
-    const leafMat = pooled("fern.frond.leaflet.mat", () =>
-      applyWindSway(
-        new THREE.MeshStandardMaterial({
-          color: new THREE.Color(biome.ground[1] ?? biome.ground[0]).offsetHSL(0, 0.10, 0.02),
-          side: THREE.DoubleSide,
-          flatShading: false,
-          roughness: 0.84,
-        }),
-        1.45
-      )
-    );
-    const stemGeo = pooled("fern.frond.stem.geo", () => new THREE.CylinderGeometry(0.007, 0.014, 1, 5));
+    const leafMat = pooled("fern.frond.leaflet.mat", () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(biome.ground[1] ?? biome.ground[0]).offsetHSL(0, 0.10, 0.02),
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        flatShading: false,
+        roughness: 0.84,
+      });
+      // Combined frond and leaflet tilt can make the X axis almost vertical.
+      // Bound the inverse XZ scale in applyWindSway with its squared height term.
+      mat.defines.WIND_LOCAL_HEIGHT = "position.y * min(1.0, 2.0 * length(instanceMatrix[0].xz))";
+      return applyWindSway(mat, 1.45);
+    });
+    const stemBend = (t) => 0.032 * t ** 3;
+    const stemGeo = pooled("fern.frond.stem.geo", () => {
+      const geo = new THREE.CylinderGeometry(0.007, 0.014, 1, 5, 4);
+      const { position } = geo.attributes;
+      for (let i = 0; i < position.count; i++) {
+        position.setZ(i, position.getZ(i) + stemBend(position.getY(i) + 0.5));
+      }
+      geo.computeVertexNormals();
+      return geo;
+    });
     const leafletGeo = pooled("fern.frond.leaflet.geo", () => {
       const geo = buildLeafGeo({
         lengthSegs: 8,
@@ -555,20 +566,40 @@ export function fern(biome) {
         taperEnd: 0.28,
         centerLift: 0.006,
         centerLiftFade: 0.45,
-        tipCurlStrength: 0.035,
-        tipCurlExp: 1.35,
+        tipCurlStrength: 0.045,
+        tipCurlExp: 2.2,
         edgeCurlStrength: 0.012,
         centerRibLift: 0.004,
         secondaryRibLift: 0.0025,
         secondaryRibFrequency: 5.8,
       });
       geo.rotateZ(Math.PI);
+      const { uv } = geo.attributes;
+      const colors = new THREE.BufferAttribute(new Float32Array(uv.count * 3), 3);
+      for (let i = 0; i < uv.count; i++) {
+        const t = uv.getY(i);
+        const side = uv.getX(i) * 2 - 1;
+        const rib = side === 0 ? 0.26 * Math.sin(Math.PI * t) : 0;
+        const light = 0.68 + t * 0.55 + side * 0.09 + rib;
+        colors.setXYZ(i, light * (0.88 + t * 0.28 + rib), light, light * (1.06 - t * 0.28));
+      }
+      geo.setAttribute("color", colors);
       return geo;
     });
     const yAxis = new THREE.Vector3(0, 1, 0);
     const fronds = 5 + Math.floor(Math.random() * 3);
+    const basis = new THREE.Matrix4();
+    const pose = new THREE.Matrix4();
+    const rotation = new THREE.Quaternion();
+    const tilt = new THREE.Euler();
+    const position = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    // The two batches take the first frond group's and first stem's UUID slots.
+    const stems = new THREE.InstancedMesh(stemGeo, stemMat, fronds);
+    let leaves;
+    let leafCount = 0;
     for (let i = 0; i < fronds; i++) {
-      const frond = new THREE.Group();
+      if (i > 0) skipFloraUUIDs(1);
       const a = (i / fronds) * Math.PI * 2 + (Math.random() - 0.5) * 0.42;
       const lean = 0.40 + Math.random() * 0.34;
       const frondLength = 0.44 + Math.random() * 0.20;
@@ -577,47 +608,42 @@ export function fern(biome) {
         Math.cos(lean),
         Math.sin(a) * Math.sin(lean)
       ).normalize();
-      frond.quaternion.setFromUnitVectors(yAxis, dir);
-      frond.position.set(Math.cos(a) * 0.025, 0, Math.sin(a) * 0.025);
-
-      const stem = new THREE.Mesh(stemGeo, stemMat);
-      stem.position.y = frondLength * 0.5;
-      stem.scale.y = frondLength;
-      stem.castShadow = castMicroShadow;
-      frond.add(stem);
+      basis.makeRotationFromQuaternion(rotation.setFromUnitVectors(yAxis, dir));
+      basis.setPosition(Math.cos(a) * 0.025, 0, Math.sin(a) * 0.025);
+      pose.makeScale(1, frondLength, 1).setPosition(0, frondLength * 0.5, 0);
+      stems.setMatrixAt(i, pose.premultiply(basis));
+      if (i === 0) leaves = new THREE.InstancedMesh(leafletGeo, leafMat, fronds * 13);
+      else skipFloraUUIDs(1);
 
       const leafletPairs = 5 + Math.floor(Math.random() * 2);
-      const matrices = [];
       for (let j = 0; j < leafletPairs; j++) {
         const t = (j + 1) / (leafletPairs + 1);
-        const y = frondLength * (0.14 + t * 0.70);
+        const height = 0.14 + t * 0.70;
         const leafletScale = 0.72 + t * 0.46 + Math.random() * 0.08;
         for (const side of [-1, 1]) {
-          const leaflet = new THREE.Object3D();
-          leaflet.position.set(side * (0.006 + t * 0.010), y, (Math.random() - 0.5) * 0.010);
-          leaflet.rotation.z = side * (0.82 + t * 0.34 + Math.random() * 0.12);
-          leaflet.rotation.y = side * (0.10 + Math.random() * 0.18);
-          leaflet.rotation.x = -0.14 + t * 0.20 + (Math.random() - 0.5) * 0.08;
-          leaflet.scale.setScalar(leafletScale);
-          leaflet.updateMatrix();
-          matrices.push(leaflet.matrix);
+          skipFloraUUIDs(1); // Former per-leaf transform object.
+          position.set(side * (0.006 + t * 0.010), frondLength * height, stemBend(height) + (Math.random() - 0.5) * 0.010);
+          tilt.z = side * (0.82 + t * 0.34 + Math.random() * 0.12);
+          tilt.y = side * (0.10 + Math.random() * 0.18);
+          tilt.x = -0.14 + t * 0.20 + (Math.random() - 0.5) * 0.08;
+          pose.compose(position, rotation.setFromEuler(tilt), size.setScalar(leafletScale));
+          leaves.setMatrixAt(leafCount++, pose.premultiply(basis));
         }
       }
 
-      // The batch takes the old tip mesh's UUID slot in the seeded stream.
-      const leaves = new THREE.InstancedMesh(leafletGeo, leafMat, matrices.length + 1);
-      for (let j = 0; j < matrices.length; j++) leaves.setMatrixAt(j, matrices[j]);
+      skipFloraUUIDs(1); // Former per-frond leaf batch.
       const tipZ = (Math.random() - 0.5) * 0.16;
       const tipX = 0.08 + Math.random() * 0.10;
       const scale = 0.80 + Math.random() * 0.16;
-      const tip = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(tipX, 0, tipZ));
-      tip.scale(new THREE.Vector3(scale, scale, scale)).setPosition(0, frondLength * 0.90, 0);
-      leaves.setMatrixAt(matrices.length, tip);
-      leaves.castShadow = castMicroShadow;
-      frond.add(leaves);
-
-      g.add(frond);
+      position.set(0, frondLength * 0.90, stemBend(0.90));
+      pose.compose(position, rotation.setFromEuler(tilt.set(tipX, 0, tipZ)), size.setScalar(scale));
+      leaves.setMatrixAt(leafCount++, pose.premultiply(basis));
     }
+    leaves.count = leafCount;
+    stems.castShadow = leaves.castShadow = castMicroShadow;
+    g.add(stems, leaves);
+    g.userData.mergedPreviewParts = 2 * (fronds - 1);
+    g.userData.mergedPreviewGroups = fronds;
     return g;
 }
 /**
