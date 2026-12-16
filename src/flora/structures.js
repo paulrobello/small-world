@@ -1,5 +1,6 @@
 import * as THREE from "three";
-import { jitterGeo, applyWindSway, TRUNK } from "../util.js";
+import { jitterGeo, applyWindSway } from "../util.js";
+import { withSeededRandom } from "../seed.js";
 import { BLOOM_LAYER } from "../postfx.js";
 import {
   makeDeadTreePBRMaterial,
@@ -402,6 +403,59 @@ export function bigmushroom(biome) {
     addGroveMushroomFamily(g, biome, { radius: 1.15, count: 4, capY: stemH });
     return g;
 }
+
+/**
+ * @param {THREE.BufferGeometry} stump
+ * @param {THREE.BufferGeometry} stem
+ */
+function fairyRingDetails(stump, stem) {
+  // The stump and cream stems already have separate draws. Batch the ground
+  // details with the former and repeat the cap freckles with the latter.
+  const parts = [];
+  /** @param {THREE.BufferGeometry} geo @param {string} hex */
+  function paint(geo, hex) {
+    const color = new THREE.Color(hex);
+    const colors = new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 3), 3);
+    for (let i = 0; i < colors.count; i++) colors.setXYZ(i, color.r, color.g, color.b);
+    geo.setAttribute("color", colors);
+    parts.push(geo);
+  }
+  // Recess the welded top fan below the luminous pool inside the cut rim.
+  const p = stump.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    if (p.getY(i) > 0.2 && Math.hypot(p.getX(i), p.getZ(i)) < 0.04) p.setY(i, 0.21);
+  }
+  stump.computeVertexNormals();
+  paint(stump, "#79442c");
+  for (let i = 0; i < 9; i++) {
+    const angle = i * Math.PI * 2 / 9;
+    const reach = 0.17 + 0.1 * Math.random();
+    paint(new THREE.SphereGeometry(1, 7, 5).scale(reach, 0.09, 0.065)
+      .rotateZ(-0.32).translate(0.29, 0.035, 0).rotateY(angle), i % 2 ? "#643822" : "#895234");
+    for (let j = -1; j <= 1; j++) {
+      paint(new THREE.SphereGeometry(1, 6, 4).scale(0.14, 0.035, 0.058)
+        .rotateZ(0.45 + Math.random() * 0.6).rotateY(j * 0.8)
+        .translate(0.31, 0.055, 0).rotateY(angle + 0.34), j ? "#76a942" : "#b3cd55");
+    }
+  }
+  for (let i = 0; i < 16; i++) {
+    const a = i * Math.PI / 8;
+    paint(new THREE.SphereGeometry(1, 7, 4).scale(0.095, 0.048, 0.084)
+      .translate(0.23, 0.055 + Math.random() * 0.065, 0).rotateY(a), i % 2 ? "#537a32" : "#74973c");
+  }
+  joinFloraParts(parts);
+  const spots = [stem];
+  for (let i = 0; i < 6; i++) {
+    const t = i === 0 ? 0 : 0.74 + 0.26 * (i % 2);
+    const size = i === 0 ? 0.026 : 0.013 + (i % 3) * 0.003;
+    spots.push(new THREE.SphereGeometry(1, 7, 4).scale(size, 0.006, size)
+      .rotateZ(-Math.atan(0.72 / 1.28 * Math.tan(t)))
+      .translate(0.1152 * Math.sin(t), 0.18 + 0.0648 * Math.cos(t), 0)
+      .rotateY(i * Math.PI * 0.4));
+  }
+  joinFloraParts(spots);
+}
+
 /**
  * Builds a hollow tree stump ringed by 10-13 small mushrooms.
  * Registered in `FLORA_BUILDERS` under the `"fairyring"` key.
@@ -415,32 +469,46 @@ export function bigmushroom(biome) {
  */
 export function fairyring(biome) {
     const g = new THREE.Group();
-    const stumpMat = new THREE.MeshStandardMaterial({ color: TRUNK, flatShading: true, roughness: 1 });
+    const stumpMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 1 });
     const stump = new THREE.Mesh(
       jitterGeo(new THREE.CylinderGeometry(0.18, 0.24, 0.38, 8).translate(0, 0.19, 0), 0.025),
       stumpMat
     );
-    stump.scale.set(1.2, 0.82, 0.9);
+    stump.geometry.scale(1.2, 0.82, 0.9);
     stump.castShadow = true;
     g.add(stump);
-    const hollow = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.085, 0.07, 0.018, 8).translate(0, 0.325, 0),
-      new THREE.MeshStandardMaterial({ color: "#22150e", flatShading: true, roughness: 1 })
-    );
-    hollow.scale.set(1.25, 1, 0.8);
+    const rim = new THREE.LatheGeometry([
+      [0.18, 0.294], [0.176, 0.323], [0.159, 0.332], [0.149, 0.332],
+      [0.141, 0.332], [0.114, 0.332], [0.098, 0.326], [0.087, 0.303], [0.078, 0.304], [0, 0.304],
+    ].map(([radius, y]) => new THREE.Vector2(radius, y)), 16);
+    const rings = ["#633821", "#985733", "#e7ac65", "#ba713c", "#efb971",
+      "#ffd389", "#613326", "#311832", "#ff8128", "#ffef96"].map(hex => new THREE.Color(hex));
+    rings.at(-1).multiplyScalar(2);
+    const colors = new THREE.BufferAttribute(new Float32Array(rim.attributes.position.count * 3), 3);
+    for (let i = 0; i < colors.count; i++) {
+      const c = rings[i % rings.length];
+      colors.setXYZ(i, c.r, c.g, c.b);
+    }
+    rim.setAttribute("color", colors);
+    const hollow = new THREE.Mesh(rim, new THREE.MeshBasicMaterial({ vertexColors: true }));
+    hollow.layers.enable(BLOOM_LAYER);
+    hollow.scale.set(1.2, 1, 0.9);
     g.add(hollow);
 
     const stemGeo = new THREE.CylinderGeometry(0.026, 0.04, 0.18, 5).translate(0, 0.09, 0);
-    const capGeo = new THREE.SphereGeometry(0.09, 7, 5, 0, Math.PI * 2, 0, Math.PI / 2)
+    const capGeo = new THREE.SphereGeometry(0.09, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2)
       .scale(1.28, 0.72, 1.28)
       .translate(0, 0.18, 0);
+    withSeededRandom(parseInt(g.uuid.slice(0, 8), 16), () => fairyRingDetails(stump.geometry, stemGeo));
     const stemMat = new THREE.MeshStandardMaterial({ color: "#f4e6c9", roughness: 0.95 });
     const undersideGeo = makeMushroomUndersideGeometry(0.09 * 1.28, 0.09 * 1.28, 0.18, 10);
     undersideGeo.name = "fairyring.underside.geo";
     const undersideMat = makeMushroomUndersideMaterial();
-    const capBaseColor = new THREE.Color(biome.accent).lerp(new THREE.Color("#b85f2a"), 0.18);
+    const capBaseColor = new THREE.Color(biome.accent).lerp(new THREE.Color("#df3847"), 0.78);
     const mushrooms = 10 + Math.floor(Math.random() * 4);
     const matrix = new THREE.Matrix4();
+    const tilt = new THREE.Matrix4();
+    const size = new THREE.Vector3();
     let stems, caps, undersides;
     for (let i = 0; i < mushrooms; i++) {
       const a = (i / mushrooms) * Math.PI * 2 + (Math.random() - 0.5) * 0.18;
@@ -455,7 +523,8 @@ export function fairyring(biome) {
       } else {
         skipFloraUUIDs(1);
       }
-      matrix.makeScale(scale, scale, scale).setPosition(x, 0, z);
+      matrix.makeRotationY(a * 3).multiply(tilt.makeRotationZ(0.14 * Math.sin(a * 4)))
+        .scale(size.setScalar(scale)).setPosition(x, 0, z);
       stems.setMatrixAt(i, matrix);
       const capColor = capBaseColor.clone().offsetHSL(
         (Math.random() - 0.5) * 0.06,
@@ -475,7 +544,6 @@ export function fairyring(biome) {
       } else {
         skipFloraUUIDs(3);
       }
-      matrix.makeRotationY(a + Math.PI / 2).scale(new THREE.Vector3(scale, scale, scale)).setPosition(x, 0, z);
       caps.setMatrixAt(i, matrix);
       caps.setColorAt(i, capColor);
       undersides.setMatrixAt(i, matrix);

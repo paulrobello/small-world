@@ -453,7 +453,7 @@ assert(
     && worldSource.includes('makeWildflowerField(biome, worldState.heightFn, groundCoverExclusions)')
     && worldSource.includes('makeVerdantGroveDetails(biome, worldState.heightFn, groundCoverExclusions)')
     && worldSource.includes('worldState.obstacles.push(portal.obstacle)')
-    && worldSource.includes('PLACEMENT_BLOCK_KINDS = new Set(["lavafissure", "portal"])')
+    && worldSource.includes('PLACEMENT_BLOCK_KINDS = new Set(["lavafissure", "fairyring", "portal"])')
     && constantsSource.includes('"portal", "berrybush"')
     && worldSource.includes('GROUND_CREATURE_BLOCK_KINDS = new Set(["lavafissure", "fairyring", "portal"])')
     && worldSource.includes('CRAWLER_BLOCK_KINDS = new Set(["lavafissure", "fairyring", "portal"])')

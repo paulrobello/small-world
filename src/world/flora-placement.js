@@ -4,6 +4,7 @@ import {
   FLORA_FOOTPRINT_DEFAULT,
   WATER_SURFACE_Y,
   applyFlatZonesToHeightFn,
+  terrainFlattenWeight,
   sampleFootprintHeights,
   CANOPY_SPACING_KINDS,
   CANOPY_SPACING_PAD,
@@ -143,16 +144,16 @@ export async function placeFloraAndGroundCover({
   const GRASS_SHORTEN_PAD = 2.6;
   const GRASS_SHORTEN_MIN_RADIUS = 0.42;
   const GRASS_SHORTEN_MAX_RADIUS = 1.2;
-  const PLACEMENT_BLOCK_KINDS = new Set(["lavafissure", "portal"]);
+  const PLACEMENT_BLOCK_KINDS = new Set(["lavafissure", "fairyring", "portal"]);
   const GROUND_CREATURE_BLOCK_KINDS = new Set(["lavafissure", "fairyring", "portal"]);
   const floraPlacementBlocks = [];
   const nestHosts = [];
   // Track terrain flatten zones so heightFn can be patched afterward.
-  const terrainFlatZones = []; // { cx, cz, r, flatY }
+  const terrainFlatZones = [];
 
   placePortals({ worldState, biome, seed, context, blocksFloraPlacement, flattenTerrainCircle, floraPlacementBlocks });
 
-  function flattenTerrainCircle(cx, cz, r, flatY) {
+  function flattenTerrainCircle(cx, cz, r, flatY, innerRadius = 0) {
     const mesh = worldState.terrainMesh;
     if (!mesh) return;
     const pos = mesh.geometry.attributes.position;
@@ -162,14 +163,12 @@ export async function placeFloraAndGroundCover({
       const dz = pos.getZ(i) - cz;
       const d2 = dx * dx + dz * dz;
       if (d2 >= r2) continue;
-      // Smooth blend: full flatten at centre, taper to original at the edge.
-      const t = 1 - d2 / r2; // 1 at centre, 0 at edge
-      const blend = t * t * (3 - 2 * t); // smoothstep
+      const blend = terrainFlattenWeight(d2, r2, innerRadius);
       pos.setY(i, pos.getY(i) + (flatY - pos.getY(i)) * blend);
     }
     pos.needsUpdate = true;
     mesh.geometry.computeVertexNormals();
-    terrainFlatZones.push({ cx, cz, r, flatY });
+    terrainFlatZones.push({ cx, cz, r, flatY, innerRadius });
   }
   function blocksPlacement(x, z, r, kinds = PLACEMENT_BLOCK_KINDS) {
     const kindSet = kinds instanceof Set ? kinds : new Set(kinds);
@@ -363,7 +362,7 @@ export async function placeFloraAndGroundCover({
       landmark.rotation.y = Math.random() * Math.PI * 2;
       landmark.scale.setScalar(s);
       // Flatten terrain vertices inside the ring so mushrooms sit level.
-      flattenTerrainCircle(p.x, p.z, fp * 1.66, y);
+      flattenTerrainCircle(p.x, p.z, fp * 1.66, y, fp * 1.15);
       conformSurfaceChildrenToTerrain(landmark);
       worldState.world.add(landmark);
       floraPlacementBlocks.push({ kind: "fairyring", x: p.x, z: p.z, r: fp * 1.1 });

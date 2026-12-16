@@ -20,6 +20,23 @@ export function mulberry32(seed) {
 }
 
 /**
+ * Isolate synchronous generation, including Three.js UUID draws.
+ * @template T
+ * @param {number} seed
+ * @param {() => T} fn
+ * @returns {T}
+ */
+export function withSeededRandom(seed, fn) {
+  const originalRandom = Math.random;
+  Math.random = mulberry32(seed);
+  try {
+    return fn();
+  } finally {
+    Math.random = originalRandom;
+  }
+}
+
+/**
  * Format a seed as the canonical `0x####` hex string used in the URL and HUD.
  *
  * @param {number} seed - 16-bit world seed

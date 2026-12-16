@@ -7,7 +7,7 @@ import { makeCreature, withIsolatedCreaturePool } from "./fauna.js";
 import { makeGrassField } from "./grass.js";
 import { makeSkyDome, makeMountainBackdrop, makeCloudLayer } from "./sky.js";
 import { LOWFX } from "./lowfx.js";
-import { mulberry32 } from "./seed.js";
+import { mulberry32, withSeededRandom } from "./seed.js";
 import {
   biomeExposure,
   terrainNoiseFromSeed,
@@ -171,16 +171,6 @@ function makePortalRenderTarget(name) {
   rt.texture.name = name;
   rt.texture.colorSpace = THREE.SRGBColorSpace;
   return rt;
-}
-
-function withSeededRandom(seed, fn) {
-  const originalRandom = Math.random;
-  Math.random = mulberry32(seed);
-  try {
-    return fn();
-  } finally {
-    Math.random = originalRandom;
-  }
 }
 
 /**

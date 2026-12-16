@@ -89,6 +89,18 @@ export function terrainAmpFor(biome) {
 export const WATER_SURFACE_Y = -0.12;
 
 /**
+ * @param {number} d2 - squared distance to the center
+ * @param {number} r2 - squared outer radius
+ * @param {number} [innerRadius] - fully level footprint inside the blend
+ */
+export function terrainFlattenWeight(d2, r2, innerRadius = 0) {
+  const inner2 = innerRadius * innerRadius;
+  if (d2 <= inner2) return 1;
+  const t = 1 - (d2 - inner2) / (r2 - inner2);
+  return t * t * (3 - 2 * t);
+}
+
+/**
  * Wrap a heightFn so terrain below the water surface softens into a smooth
  * trough rather than a hard step. Shared by world.js and portal.js — both
  * derive a biome's terrain heightFn from the same noise permutation and must
@@ -117,20 +129,19 @@ export function applyWaterWetDepth(baseHeightFn, waterSurfaceY = WATER_SURFACE_Y
  * its synthetic preview heightFn, which has no backing mesh to mutate.
  *
  * @param {(x: number, z: number) => number} heightFn - base heightFn to wrap
- * @param {Array<{cx: number, cz: number, r: number, flatY: number}>} flatZones - zones to flatten toward `flatY`
+ * @param {Array<{cx: number, cz: number, r: number, flatY: number, innerRadius?: number}>} flatZones - zones to flatten toward `flatY`
  * @returns {(x: number, z: number) => number} heightFn with flat zones applied
  */
 export function applyFlatZonesToHeightFn(heightFn, flatZones) {
   if (!flatZones.length) return heightFn;
   return (x, z) => {
     let out = heightFn(x, z);
-    for (const { cx, cz, r, flatY } of flatZones) {
+    for (const { cx, cz, r, flatY, innerRadius } of flatZones) {
       const dx = x - cx, dz = z - cz;
       const d2 = dx * dx + dz * dz;
       const r2 = r * r;
       if (d2 >= r2) continue;
-      const t = 1 - d2 / r2;
-      const blend = t * t * (3 - 2 * t);
+      const blend = terrainFlattenWeight(d2, r2, innerRadius);
       out += (flatY - out) * blend;
     }
     return out;

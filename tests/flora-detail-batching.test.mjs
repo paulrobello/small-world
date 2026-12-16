@@ -67,6 +67,9 @@ try {
       assert(stems.castShadow && caps.castShadow && !gills.castShadow);
       assert.equal(caps.material.shadowSide, THREE.DoubleSide);
       assert.deepEqual(caps.instanceMatrix.array, gills.instanceMatrix.array);
+      assert.deepEqual(stems.instanceMatrix.array, caps.instanceMatrix.array, "Freckles must follow each tilted cap");
+      assert.equal(group.children[0].geometry.attributes.color.count, group.children[0].geometry.attributes.position.count);
+      assert(group.children[1].layers.isEnabled(1), "The hollow should contribute to bloom");
       assert(new Set(caps.instanceColor.array).size > 3);
       assert.equal(group.userData.willowispCount, 3);
     } else {
@@ -85,5 +88,15 @@ try {
   Math.random = originalRandom;
   settings.pbrDetails = pbr;
 }
+
+
+// A sloping hillside must not bury mushrooms at the rim of the clearing.
+const { applyFlatZonesToHeightFn } = await import('../src/world-constants.js');
+const hillside = (x) => x;
+const clearing = applyFlatZonesToHeightFn(hillside, [{ cx: 0, cz: 0, r: 2, innerRadius: 1, flatY: 0 }]);
+assert.equal(clearing(1, 0), 0);
+assert.equal(clearing(-1, 0), 0);
+assert.ok(clearing(1.5, 0) > 0 && clearing(1.5, 0) < 1.5);
+assert.equal(clearing(2, 0), 2);
 
 console.log('flora-detail-batching.test.mjs passed');
