@@ -37,6 +37,7 @@ export function makeWaterMaterial(biome) {
   const reflUniforms = {
     uReflTex: { value: null },
     uReflMix: { value: 0.0 },
+    uReflVisibility: { value: 1.0 },
   };
   const waterTurbulenceUniforms = {
     uWaterTurbulenceTime: { value: 0 },
@@ -47,6 +48,7 @@ export function makeWaterMaterial(biome) {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uReflTex = reflUniforms.uReflTex;
     shader.uniforms.uReflMix = reflUniforms.uReflMix;
+    shader.uniforms.uReflVisibility = reflUniforms.uReflVisibility;
     shader.uniforms.uWaterTurbulenceTime = waterTurbulenceUniforms.uWaterTurbulenceTime;
     shader.uniforms.uWaterTurbulenceStrength = waterTurbulenceUniforms.uWaterTurbulenceStrength;
     let vs = replaceOrWarn(
@@ -82,6 +84,7 @@ export function makeWaterMaterial(biome) {
          ${waveBasis}
          uniform sampler2D uReflTex;
          uniform float uReflMix;
+         uniform float uReflVisibility;
          uniform float uWaterTurbulenceStrength;`,
       "water.fragment.common"
     );
@@ -111,12 +114,13 @@ export function makeWaterMaterial(biome) {
       `#include <opaque_fragment>
          float grazing = 1.0 - saturate(dot(normal, geometryViewDir));
          gl_FragColor.a *= 0.78 + 0.24 * grazing + 0.12 * waterGlint;
-         if (uReflMix > 0.001) {
+         float reflectionMix = uReflMix * uReflVisibility;
+         if (reflectionMix > 0.001) {
            // Divide after clipping and perspective interpolation, independent of device pixel ratio.
            vec2 ruv = 0.5 + 0.5 * vWaterProjection.xy / vWaterProjection.z;
            ruv += (normal.xy - nonPerturbedNormal.xy) * 0.055;
            vec3 refl = texture2D(uReflTex, ruv).rgb;
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, refl, uReflMix * (0.4 + 0.6 * grazing * grazing));
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, refl, reflectionMix * (0.4 + 0.6 * grazing * grazing));
          }`,
       "water.fragment.opaque_fragment"
     );

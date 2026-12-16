@@ -266,10 +266,9 @@ function shouldApplyTiltShift() {
 }
 function updateUnderwaterTint() {
   if (!postfx.setUnderwaterTint) return;
-  const WATER_SURFACE_Y = WATER_SURFACE_Y_BASE * (state.userSettings.worldScale || 1);
-  const underwater = !!state.waterMesh && !!state.currentBiome?.water && camera.position.y < WATER_SURFACE_Y;
-  const depth = underwater ? WATER_SURFACE_Y - camera.position.y : 0;
-  const strength = underwater ? THREE.MathUtils.clamp(0.18 + depth * 0.18, 0, 0.42) : 0;
+  const scale = state.userSettings.worldScale || 1;
+  const depth = WATER_SURFACE_Y_BASE - camera.position.y / scale;
+  const strength = state.waterMesh && state.currentBiome?.water ? THREE.MathUtils.smoothstep(depth, 0, 0.32) : 0;
   const waterColor = _underwaterColor.set(state.currentBiome?.water || state.currentBiome?.fog || 0x3f9fb5);
   postfx.setUnderwaterTint(waterColor, strength);
 }
@@ -424,30 +423,6 @@ function animate() {
     for (const w of state.willowisps) stepWillOWisp(w, dt, t, state.heightFn);
   });
 
-  // Sky dome and starfield follow the camera so the gradient zenith and the
-  // star sphere are always centered on the viewer — otherwise they read as
-  // fixed-in-world objects (a bright "circle" of zenith color in the sky
-  // that drifts across the view as the camera orbits). Both live under
-  // state.world which has worldScale applied; divide by it so the final
-  // position lands on the camera regardless of scale.
-  measurePerfPhase("backgroundAnimation", () => {
-    const invWorldScale = 1 / (state.userSettings.worldScale || 1);
-    if (state.skyDome) {
-      state.skyDome.position.copy(camera.position).multiplyScalar(invWorldScale);
-    }
-    if (state.starfield) {
-      state.starfield.position.copy(camera.position).multiplyScalar(invWorldScale);
-    }
-
-    // Subtle parallax: mountains drift opposite to camera azimuth so they read
-    // as farther from the camera than the islands.
-    if (state.mountains && state.mountainBasePos) {
-      const az = Math.atan2(camera.position.x, camera.position.z);
-      state.mountains.position.x = state.mountainBasePos.x - Math.sin(az) * 0.6;
-      state.mountains.position.z = state.mountainBasePos.z - Math.cos(az) * 0.6;
-    }
-  });
-
   measurePerfPhase("cameraFollowAndWake", () => {
     if (isAnyFP()) {
       const followedCreature = isStrolling() ? getFollowTarget() : null;
@@ -500,12 +475,34 @@ function animate() {
   measurePerfPhase("tour", () => {
     if (!paused) stepTour(dt);
   });
-  // Refresh sky-only reflection RT for water biomes. One extra render pass
-  // per frame at 256×256 — cheap, and shared uniforms mean day/night updates
-  // flow through without extra wiring.
+
+  // Sky dome and starfield follow the camera so the gradient zenith and the
+  // star sphere are always centered on the viewer — otherwise they read as
+  // fixed-in-world objects (a bright "circle" of zenith color in the sky
+  // that drifts across the view as the camera orbits). Both live under
+  // state.world which has worldScale applied; divide by it so the final
+  // position lands on the camera regardless of scale.
+  measurePerfPhase("backgroundAnimation", () => {
+    const invWorldScale = 1 / (state.userSettings.worldScale || 1);
+    if (state.skyDome) {
+      state.skyDome.position.copy(camera.position).multiplyScalar(invWorldScale);
+    }
+    if (state.starfield) {
+      state.starfield.position.copy(camera.position).multiplyScalar(invWorldScale);
+    }
+
+    // Subtle parallax: mountains drift opposite to camera azimuth so they read
+    // as farther from the camera than the islands.
+    if (state.mountains && state.mountainBasePos) {
+      const az = Math.atan2(camera.position.x, camera.position.z);
+      state.mountains.position.x = state.mountainBasePos.x - Math.sin(az) * 0.6;
+      state.mountains.position.z = state.mountainBasePos.z - Math.cos(az) * 0.6;
+    }
+  });
+
   measurePerfPhase("waterReflection", () => {
     if (state.waterReflection) {
-      updateWaterReflection(state.waterReflection, renderer, camera, controls);
+      updateWaterReflection(state.waterReflection, renderer, camera, t, paused);
     }
   });
   measurePerfPhase("portalPreview", () => {

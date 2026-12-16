@@ -374,11 +374,24 @@ export function makeTerrain(biome, heightFn, worldState = state) {
       const patch = Math.sin(x * 0.37 + z * 0.18 + y) * Math.sin(z * 0.51 - x * 0.09);
       tmp.lerp(patch > 0 ? c2 : c0, Math.abs(patch) * 0.22);
       tmp.lerp(cliffCol, Math.min(slope * 1.6, 0.85));
-      if (water) {
+      if (water && y < WATER_SURFACE_Y + 0.8) {
         const depth = WATER_SURFACE_Y - y;
-        const wet = smoothstep(-0.38, 0.04, depth);
-        const deep = smoothstep(0, 2.4, depth);
-        tmp.lerp(water, deep * 0.64).multiplyScalar(1 - wet * 0.16 - deep * 0.24);
+        // Steeper banks need a wider height band to survive vertex interpolation.
+        const wet = smoothstep(-0.22 - slope * 0.58, 0, depth);
+        let light = 1 - wet * 0.30;
+        if (depth > 0) {
+          const submerged = smoothstep(0, 0.62, depth);
+          const deep = smoothstep(0, 2.4, depth);
+          tmp.lerp(water, submerged * 0.20 + deep * 0.44);
+          light += submerged * 0.14 - deep * 0.24;
+          if (deep < 1) {
+            const swell = Math.sin(x * 1.12 + z * 0.49 + patch * 1.8)
+              + Math.sin(z * 1.33 - x * 0.70 - patch);
+            const caustic = 1 - smoothstep(0, 0.72, Math.abs(swell));
+            light += caustic * submerged * (1 - deep) * (1 - slope) * 0.26;
+          }
+        }
+        tmp.multiplyScalar(light);
       }
     }
 

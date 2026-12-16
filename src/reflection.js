@@ -1,22 +1,16 @@
 import * as THREE from "three";
 import { state } from "./state.js";
 import { LOWFX, MIDFX } from "./lowfx.js";
-
-// Build a small dedicated scene containing clones of the sky elements so we
-// can render a sky-only reflection into a low-res render target without
-// reparenting the live sky each frame. Uniforms on the cloned materials
-// share references with the live materials' uniforms, so day/night updates
-// flow through naturally without any extra wiring.
+import { WATER_SURFACE_Y } from "./world-constants.js";
 
 /**
  * Build a sky-only reflection scene by cloning the live sky dome / starfield
  * / aurora / clouds (materials re-bound to the live refs so day/night
  * updates flow through) and rendering into a dedicated render target — only
  * constructed on biomes with `water` set. Call {@link updateWaterReflection}
- * each frame to render into it, and {@link disposeWaterReflection} on regen.
+ * each frame before drawing water, and {@link disposeWaterReflection} on regen.
+ * The target is 256x256 (128x128 under LOWFX/MIDFX).
  * @param {object} _biome - unused; kept for call-site symmetry with other `makeX(biome)` factories.
- * @returns {{rt: THREE.WebGLRenderTarget, scene: THREE.Scene, camera: THREE.PerspectiveCamera, domeClone: THREE.Mesh|null, starfieldClone: THREE.Points|null, auroraClone: THREE.Group|null, cloudsClone: THREE.Mesh|null}}
- *   RT is 256x256 (128x128 under LOWFX/MIDFX).
  */
 export function makeWaterReflection(_biome) {
   const rt = new THREE.WebGLRenderTarget(
@@ -26,30 +20,13 @@ export function makeWaterReflection(_biome) {
   );
   const scene = new THREE.Scene();
 
-  // Clone the live sky dome / starfield / aurora into the reflection scene.
-  // makeSkyDome / makeStarfield / makeAurora are factories — calling them
-  // again here would give independent uniforms, so we instead clone the live
-  // meshes and re-bind their materials to the live refs. Live position is
-  // synced each frame in updateWaterReflection (see "follow refs" below) —
-  // the live dome / starfield follow the camera, so the clones have to
-  // follow too or the reflection RT renders mostly black.
   let domeClone = null;
   let starfieldClone = null;
   let auroraClone = null;
   let cloudsClone = null;
   if (state.skyDome) {
     domeClone = state.skyDome.clone();
-    // The reflection camera mirrors the main camera across y=0 by flipping
-    // its `up` vector. That makes the view matrix's determinant negative
-    // (a true mirror), which inverts what counts as "back face" from the
-    // GPU's perspective. The live dome uses `side: THREE.BackSide` (visible
-    // from inside the sphere); through the mirrored view its faces become
-    // front-facing and get culled, leaving a hole in the reflection RT —
-    // visible to the water shader as a dark polygon on the lake surface.
-    //
-    // Clone the material with `side: DoubleSide` so the dome renders
-    // regardless of winding interpretation, and re-bind its uniforms back
-    // to the live refs so `updateDayNight` mutations still flow through.
+    // A mirrored view reverses winding. Keep the live dome single-sided.
     const m = state.skyDome.material.clone();
     m.side = THREE.DoubleSide;
     if (state.skyDome.material.uniforms) {
@@ -93,17 +70,22 @@ export function makeWaterReflection(_biome) {
     for (let i = 0; i < geometry.instanceCount * 8; i++) Math.random();
   }
 
-  const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 800);
+  const camera = new THREE.PerspectiveCamera();
+  // Camera.updateMatrixWorld strips scale, including the mirror's negative axis.
+  camera.matrixAutoUpdate = false;
+  camera.matrixWorldAutoUpdate = false;
 
-  return { rt, scene, camera, domeClone, starfieldClone, auroraClone, cloudsClone };
+  return {
+    rt, scene, camera, domeClone, starfieldClone, auroraClone, cloudsClone,
+    lastView: new THREE.Matrix4(),
+    lastTime: -Infinity,
+    paused: false,
+    autoCycle: false,
+    manualDayFactor: 0,
+    ambientBoost: 0,
+  };
 }
 
-// Tear down a reflection target safely. The cloned scene reuses live sky
-// materials (which `disposeGroup` will have just disposed at regen time), so
-// the scene must NOT be rendered again after this point. Clearing it makes
-// the hazard structural rather than ordering-dependent — any stray future
-// `updateWaterReflection` call against the disposed reflection becomes a
-// no-op draw of an empty scene instead of a GPU read of disposed resources.
 /**
  * Tear down a reflection target built by {@link makeWaterReflection}. Must
  * run before the live sky materials it references are disposed at regen
@@ -131,84 +113,66 @@ export function disposeWaterReflection(refl) {
   if (refl.rt) refl.rt.dispose();
 }
 
-// Y=0 reflection matrix. Allocated once at module scope; reused every
-// frame. Static — never mutated after construction.
 const _reflectMat = new THREE.Matrix4().makeScale(1, -1, 1);
+const REFRESH_INTERVAL = 1 / (LOWFX || MIDFX ? 12 : 20);
 
 /**
- * Mirror `mainCamera` across y=0 and render the reflection scene into
- * `refl.rt`. Must run once per frame, before the main scene render, on
- * biomes with a water plane. Syncs the cloned sky-element positions to
- * their live counterparts first (they follow the live camera each frame in
- * main.js) so the reflection doesn't sample a stale sky position.
+ * Refresh the sky before drawing water. Camera changes bypass the sky clock.
  * @param {ReturnType<typeof makeWaterReflection>|null} refl
  * @param {THREE.WebGLRenderer} renderer
  * @param {THREE.PerspectiveCamera} mainCamera
- * @param {unknown} controls - unused; kept in the signature for call-site compatibility.
+ * @param {number} t - simulation seconds
+ * @param {boolean} paused
  */
-export function updateWaterReflection(refl, renderer, mainCamera, controls) {
-  if (!refl) return;
-  // Mirror across y=0 by composing the main camera's world matrix with an
-  // explicit reflection matrix. This avoids the lookAt-degeneracy that the
-  // old `up.set(0,-1,0); lookAt(...)` approach hit when the user looks
-  // straight down — at that angle the mirrored camera's forward vector
-  // becomes parallel to its up vector, lookAt returns garbage matrices,
-  // and the reflection RT renders mostly black (manifesting as a dark
-  // circular patch on the lake surface).
-  //
-  // The reflection scales space by (1, -1, 1), which gives the view a
-  // negative determinant — winding-order is inverted from the GPU's
-  // perspective. The cloned sky-dome material is set to DoubleSide so it
-  // renders regardless of winding interpretation (see makeWaterReflection).
-  // controls is unused now but kept in the signature for compatibility.
-  void controls;
-  refl.camera.matrixAutoUpdate = false;
-  refl.camera.matrix.multiplyMatrices(_reflectMat, mainCamera.matrixWorld);
-  refl.camera.matrix.decompose(
-    refl.camera.position,
-    refl.camera.quaternion,
-    refl.camera.scale
-  );
-  refl.camera.matrixWorld.copy(refl.camera.matrix);
-  refl.camera.matrixWorldInverse.copy(refl.camera.matrixWorld).invert();
-
-  // Build a perspective projection from the main camera's FOV/aspect, but
-  // with an extended far plane. The sky dome follows the live camera and
-  // has radius 380; the reflection camera sits across y=0 from the live
-  // camera, so the dome's far surface relative to the reflection camera
-  // can be up to ~`380 + 2 * |camY|` units away — beyond the main camera's
-  // far=400. Clipping the dome's far surface produces a black hole at the
-  // center of the reflection RT, which then samples onto the lake as a
-  // dark circular patch. 1200 covers any reasonable orbit altitude.
-  refl.camera.fov = mainCamera.fov;
-  refl.camera.aspect = mainCamera.aspect;
-  refl.camera.near = Math.max(0.1, mainCamera.near);
-  refl.camera.far = 1200;
-  refl.camera.updateProjectionMatrix();
-
-  if (!refl.scene) return; // defensive: scene was torn down by disposeWaterReflection
-
-  // Follow refs — the live sky dome / starfield / aurora are repositioned
-  // each frame in main.js to track the camera (otherwise the dome's edge
-  // would slide off-screen at any non-zero scale). The clones in the
-  // reflection scene have to be kept in sync, or the reflection camera
-  // looks "up" at a stale dome position and renders mostly empty/clear
-  // background — which the water shader then samples and Fresnel-mixes
-  // into a circular dark patch on the lake. Copying the world transform
-  // is the minimum needed; we don't sync rotation/scale because none of
-  // these meshes get rotated/scaled per-frame.
-  if (refl.domeClone && state.skyDome) {
-    refl.domeClone.position.copy(state.skyDome.position);
-  }
-  if (refl.starfieldClone && state.starfield) {
-    refl.starfieldClone.position.copy(state.starfield.position);
-  }
-  if (refl.auroraClone && state.aurora) {
-    refl.auroraClone.position.copy(state.aurora.position);
+export function updateWaterReflection(refl, renderer, mainCamera, t, paused) {
+  if (!refl?.scene) return;
+  const { camera, scene } = refl;
+  const { worldScale, autoCycle, manualDayFactor, ambientBoost } = state.userSettings;
+  const water = state.waterMesh;
+  const uniforms = water.material.userData.reflectionUniforms;
+  mainCamera.updateWorldMatrix(true, false);
+  const view = mainCamera.matrixWorld;
+  const surface = WATER_SURFACE_Y * worldScale;
+  // The two vertex waves can expose a trough 0.05 + 0.03 units below the plane.
+  const visibility = THREE.MathUtils.smoothstep(view.elements[13], surface - 0.08 * worldScale, surface);
+  uniforms.uReflVisibility.value = visibility;
+  if (!water.visible || !water.material.visible || uniforms.uReflMix.value * visibility <= 0.001) {
+    refl.lastTime = -Infinity;
+    return;
   }
 
-  renderer.setRenderTarget(refl.rt);
-  renderer.clear();
-  renderer.render(refl.scene, refl.camera);
-  renderer.setRenderTarget(null);
+  const age = t - refl.lastTime;
+  const skyUnchanged = paused || (age >= 0 && age < REFRESH_INTERVAL - 1e-8);
+  if (Number.isFinite(refl.lastTime) && paused === refl.paused && skyUnchanged &&
+      worldScale === scene.scale.x && autoCycle === refl.autoCycle &&
+      manualDayFactor === refl.manualDayFactor && ambientBoost === refl.ambientBoost &&
+      camera.projectionMatrix.equals(mainCamera.projectionMatrix) &&
+      refl.lastView.equals(view)) return;
+
+  _reflectMat.setPosition(0, 2 * surface, 0);
+  camera.matrixWorld.multiplyMatrices(_reflectMat, view);
+  camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+  camera.position.setFromMatrixPosition(camera.matrixWorld);
+  camera.projectionMatrix.copy(mainCamera.projectionMatrix);
+  camera.projectionMatrixInverse.copy(mainCamera.projectionMatrixInverse);
+
+  // The dome and stars are at infinity. Clouds and auroras stay world-anchored.
+  scene.scale.setScalar(worldScale);
+  refl.domeClone?.position.copy(camera.position).divideScalar(worldScale);
+  refl.starfieldClone?.position.copy(camera.position).divideScalar(worldScale);
+
+  const previousTarget = renderer.getRenderTarget();
+  try {
+    renderer.setRenderTarget(refl.rt);
+    if (!renderer.autoClear || !renderer.autoClearColor) renderer.clear();
+    renderer.render(scene, camera);
+  } finally {
+    renderer.setRenderTarget(previousTarget);
+  }
+  refl.lastView.copy(view);
+  refl.lastTime = t;
+  refl.paused = paused;
+  refl.autoCycle = autoCycle;
+  refl.manualDayFactor = manualDayFactor;
+  refl.ambientBoost = ambientBoost;
 }

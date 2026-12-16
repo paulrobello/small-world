@@ -293,6 +293,7 @@ const _depthFXShader = {
     uFogFar: { value: 160.0 },           // maximum added haze
     uUnderwaterColor: { value: new THREE.Color(0x3f9fb5) },
     uUnderwaterStrength: { value: 0.0 },
+    uWaterRays: { value: new THREE.Matrix3() },
   },
   vertexShader: _FULLSCREEN_QUAD_VERTEX_SHADER,
   fragmentShader: `
@@ -314,6 +315,7 @@ const _depthFXShader = {
     uniform float uFogFar;
     uniform vec3  uUnderwaterColor;
     uniform float uUnderwaterStrength;
+    uniform mat3 uWaterRays;
     varying vec2 vUv;
 
     float linDepth(vec2 uv) {
@@ -324,7 +326,7 @@ const _depthFXShader = {
 
     void main() {
       vec4 base = texture2D(tScene, vUv);
-      bool needsDepth = uOutlineStrength + uAoStrength + uFogStrength > 0.001;
+      bool needsDepth = uOutlineStrength + uAoStrength + uFogStrength + uUnderwaterStrength > 0.001;
       float depth = needsDepth ? linDepth(vUv) : uCameraFar;
       vec2 px = 1.0 / uResolution;
 
@@ -364,7 +366,20 @@ const _depthFXShader = {
       }
 
       if (uUnderwaterStrength > 0.001) {
-        base.rgb = mix(base.rgb, uUnderwaterColor, uUnderwaterStrength);
+        // Linear depth measures distance along the camera axis. Convert it
+        // to a path through the water and keep the light above the horizon.
+        vec3 ray = uWaterRays * vec3(vUv * 2.0 - 1.0, -1.0);
+        float rayLength = length(ray);
+        float path = depth * rayLength;
+        float skylight = smoothstep(-0.55, 0.65, ray.y / rayLength);
+        vec3 transmission = exp(-vec3(0.108, 0.066, 0.052) * path);
+        vec3 haze = uUnderwaterColor * mix(0.55, 1.25, skylight);
+        // Near-black reeds need some diffuse light even at short range.
+        float lowLight = 1.0 - smoothstep(0.07, 0.22, uUnderwaterColor.b);
+        vec3 c = max(base.rgb, vec3(0.0));
+        vec3 fill = vec3(0.010, 0.009, 0.022) + 0.032 * c / (c + 0.012);
+        vec3 submerged = mix(haze, c + lowLight * fill, transmission);
+        base.rgb = mix(base.rgb, submerged, uUnderwaterStrength);
       }
 
       if (uBloomStrength > 0.001) {
@@ -622,6 +637,8 @@ export function initPostFX(renderer, scene, camera) {
 
   const BLOOM_COMPOSITE_STRENGTH = 1.8;
   const depthFXPass = new ShaderPass(_depthFXShader);
+  const waterProjection = new THREE.Matrix3();
+  const waterAmbient = new THREE.Color(0.015, 0.013, 0.032);
   depthFXPass.uniforms.tScene.value = depthRT.texture;
   depthFXPass.uniforms.uBloomStrength.value = state.userSettings.bloom ? BLOOM_COMPOSITE_STRENGTH : 0;
   depthFXPass.uniforms.tDepth.value = depthTexture;
@@ -679,6 +696,12 @@ export function initPostFX(renderer, scene, camera) {
         renderer.setRenderTarget(prevTarget);
       }
       if (s.fog) depthFXPass.uniforms.uFogColor.value.copy(s.fog.color);
+      if (depthFXPass.uniforms.uUnderwaterStrength.value > 0.001) {
+        const projection = cam.projectionMatrixInverse.elements;
+        depthFXPass.uniforms.uWaterRays.value.setFromMatrix4(cam.matrixWorld)
+          .multiply(waterProjection.makeScale(projection[0], projection[5]))
+          .multiplyScalar(1 / (state.userSettings.worldScale || 1));
+      }
       outputPass.uniforms.uExposure.value = renderer.toneMappingExposure;
       composer.render();
     },
@@ -725,7 +748,14 @@ export function initPostFX(renderer, scene, camera) {
       depthFXPass.uniforms.uFogColor.value.copy(color);
     },
     setUnderwaterTint: (color, strength) => {
-      depthFXPass.uniforms.uUnderwaterColor.value.copy(color);
+      if (strength > 0.001) {
+        // Fog tracks daylight. Keep a little violet light in the darkest water.
+        const fog = scene.fog?.color ?? depthFXPass.uniforms.uFogColor.value;
+        depthFXPass.uniforms.uUnderwaterColor.value.copy(color)
+          .multiplyScalar(0.14 + 0.50 * Math.sqrt(fog.b))
+          .lerp(fog, 0.10)
+          .add(waterAmbient);
+      }
       depthFXPass.uniforms.uUnderwaterStrength.value = THREE.MathUtils.clamp(strength, 0, 1);
       refreshDepthFXEnabled();
     },
