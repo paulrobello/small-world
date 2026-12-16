@@ -5,6 +5,29 @@
 > folded into the adjacent 1.3.3 and 1.3.6 entries — which is why the history
 > below jumps from 1.3.3 to 1.3.6.
 
+## 1.7.0 - 2026-12-15
+
+### Added
+
+- Added a dew specimen to inspect mode and brought the live wave shader to its water preview.
+- Added depth-dependent underwater lighting, a gradual waterline transition and rippled light in the shallows.
+
+### Changed
+
+- Refined foliage, wildlife, weather, auroras and terrain across all twelve biomes.
+- Batched repeated scenery and fur, simplified distant grass and leaves, and reduced redundant bloom and reflection work.
+- Replaced naturally bare grass patches with shorter blades while retaining intentional clearings.
+
+### Fixed
+
+- Kept shadows on the island as the sun moves and the world scale changes.
+- Corrected reflection alignment, portal exposure between light and dark worlds, and cleanup of burrow mounds during regeneration.
+
+### Verified
+
+- Compared seeded worlds across all twelve biomes with portals disabled and with one or two portals.
+- Checked rendered scenes in hardware-accelerated Chromium with pointer lock disabled.
+
 ## 1.6.2 - 2026-10-26
 
 ### Changed
