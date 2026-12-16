@@ -52,6 +52,36 @@ function batch(group, material, castShadow) {
 }
 
 /**
+ * @param {Array<[number, number, THREE.Color]>} profile - outside to center
+ * @param {number} sides
+ * @param {(radius: number, height: number, angle: number) => number[]} shape
+ */
+function reefSurface(profile, sides, shape) {
+  const positions = [], colors = [], indices = [];
+  const rows = profile.length;
+  for (let i = 0; i < sides; i++) {
+    const angle = i * Math.PI * 2 / sides;
+    for (let j = 0; j < rows; j++) {
+      const [radius, height, color] = profile[j];
+      const [r, y] = shape(radius, height, angle);
+      positions.push(Math.sin(angle) * r, y, Math.cos(angle) * r);
+      colors.push(color.r, color.g, color.b);
+      if (j === 0) continue;
+      const a = i * rows + j;
+      const b = ((i + 1) % sides) * rows + j;
+      indices.push(a - 1, b - 1, a);
+      if (radius > 0) indices.push(b, a, b - 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setIndex(indices);
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
  * @param {{accent: string}} biome
  * @returns {THREE.Group}
  */
@@ -80,17 +110,17 @@ export function coral(biome) {
     const frame = new THREE.Matrix4().makeRotationY(-a)
       .multiply(new THREE.Matrix4().makeRotationZ(-0.55))
       .setPosition(Math.cos(a) * 0.045, 0.135, Math.sin(a) * 0.045);
-    const stalk = tint(new THREE.CylinderGeometry(0.052, 0.086, len, 7), root, color);
+    const stalk = tint(new THREE.CylinderGeometry(0.067, 0.086, len, 7, 1, true), root, color);
     branches.add(stalk.translate(0, len / 2, 0).applyMatrix4(frame));
     const tip = jitterGeo(new THREE.IcosahedronGeometry(0.1, 0), 0.032);
-    branches.add(tint(tip, color, cream).scale(1, 1.16, 1).translate(0, len, 0).applyMatrix4(frame));
+    branches.add(tint(tip, color, cream).scale(1.13, 1.12, 1.13).translate(0, len, 0).applyMatrix4(frame));
     for (let k = 0; k < 2; k++) {
       const radius = 0.057 + Math.random() * 0.021;
       const fork = new THREE.SphereGeometry(radius, 6, 4);
       forks.add(fork);
       const tilt = (0.68 + Math.random() * 0.38) * (k ? -1 : 1);
       const rise = len * (0.35 + k * 0.29 + Math.random() * 0.06);
-      tint(fork, color, cream).scale(1, 2.8, 1).translate(0, radius * 2, 0)
+      tint(fork, color, cream).scale(1.1, 2.8, 1.1).translate(0, radius * 2, 0)
         .rotateX(tilt).translate(0, rise, 0).applyMatrix4(frame);
     }
   }
@@ -105,8 +135,8 @@ export function coral(biome) {
  */
 export function braincoral(biome) {
   const group = new THREE.Group();
-  const orange = new THREE.Color(biome.accent).lerp(cream, 0.32);
-  const amber = orange.clone().offsetHSL(0, 0, -0.22);
+  const orange = new THREE.Color(biome.accent).lerp(new THREE.Color("#ffac35"), 0.78);
+  const amber = new THREE.Color("#983547");
   const mat = pooled("braincoral.mat", () => {
     skipFloraUUIDs(1); // former separate groove finish
     return new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.58 });
@@ -119,24 +149,23 @@ export function braincoral(biome) {
     const r = 0.11 + Math.random() * 0.05;
     const lobe = jitterGeo(new THREE.IcosahedronGeometry(r, 0), 0.025);
     lobes.add(lobe);
-    const ring = i === 0 ? 0 : 0.13 + Math.random() * 0.08;
-    const y = 0.11 + Math.random() * 0.045;
-    tint(lobe, amber, orange).scale(1.35, 0.92, 1.25)
+    const ring = i === 0 ? 0 : 0.265 + Math.random() * 0.032;
+    const y = 0.055 + Math.random() * 0.024;
+    tint(lobe, amber, orange).scale(0.76, 0.63, 0.74)
       .translate(Math.cos(a) * ring, y, Math.sin(a) * ring);
   }
-  for (let i = 0; i < 4; i++) {
-    const radius = 0.048 + i * 0.065;
-    const ridge = new THREE.TorusGeometry(radius, 0.037, 5, 22).rotateX(Math.PI / 2);
-    const p = ridge.attributes.position;
-    for (let v = 0; v < p.count; v++) {
-      const x = p.getX(v), z = p.getZ(v);
-      const a = Math.atan2(z, x);
-      const ripple = 1 + 0.1 * Math.sin(5 * a) + 0.06 * Math.cos(3 * a);
-      p.setXYZ(v, x * ripple, p.getY(v) + 0.3 - radius * radius * 1.65, z * ripple);
-    }
-    ridge.computeVertexNormals();
-    ridges.add(tint(ridge, amber, cream));
+  // Adjacent folds share their valley so no underside tubes cross the dome.
+  const profile = [[3.42, -0.213, amber]];
+  for (let i = 4; i > 0; i--) {
+    profile.push([i, -0.018, amber], [i - 0.32, 0.023, orange], [i - 0.67, 0.027, cream]);
   }
+  profile.push([0, 0, orange]);
+  ridges.add(reefSurface(profile, 26, (radius, rise, a) => {
+    const bend = Math.sin(5 * a + radius * 0.83) + 0.55 * Math.sin(3 * a - radius);
+    const r = radius * 0.079 + Math.min(1, radius) * 0.022 * bend;
+    return [r, 0.316 - 1.27 * r * r + rise];
+  }));
+  skipFloraUUIDs(6); // Three former ridge geometries and their mesh slots.
   lobes.finish();
   ridges.finish();
   return group;
@@ -148,8 +177,9 @@ export function braincoral(biome) {
  */
 export function cupcoral(biome) {
   const group = new THREE.Group();
-  const rose = new THREE.Color(biome.accent).offsetHSL(-0.055, -0.04, 0);
-  const plum = rose.clone().offsetHSL(-0.045, 0, -0.26);
+  const rose = new THREE.Color(biome.accent).offsetHSL(-0.025, 0, 0);
+  const plum = new THREE.Color("#732058");
+  const blush = rose.clone().lerp(cream, 0.48);
   const mat = pooled("cupcoral.mat", () =>
     new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.55, side: THREE.DoubleSide })
   );
@@ -164,18 +194,15 @@ export function cupcoral(biome) {
     const frame = new THREE.Matrix4().makeRotationY(-a)
       .multiply(new THREE.Matrix4().makeRotationZ(-0.25))
       .setPosition(Math.cos(a) * 0.115, 0, Math.sin(a) * 0.115);
-    const profile = [
-      [0.44, -0.06], [0.59, 0.5], [1, 1], [0.82, 0.97], [0.48, 0.63], [0, 0.56],
-    ];
-    const wall = new THREE.LatheGeometry(profile.map(([x, y]) => new THREE.Vector2(x * r, y * h)), 8);
-    tint(wall, plum, rose);
-    const colors = wall.attributes.color;
-    for (let v = 0; v < colors.count; v++) {
-      if (v % profile.length >= 4) colors.setXYZ(v, plum.r, plum.g, plum.b);
-    }
-    walls.add(wall.applyMatrix4(frame));
-    const lip = new THREE.TorusGeometry(r * 0.92, 0.022, 4, 8).rotateX(Math.PI / 2);
-    lips.add(tint(lip, rose, cream).translate(0, h, 0).applyMatrix4(frame));
+    const flare = (radius, y, angle) => {
+      const wave = Math.sin(3 * angle + a) + 0.25 * Math.cos(5 * angle);
+      return [r * radius * (1 + 0.065 * wave), y * h + 0.014 * wave * radius * radius];
+    };
+    const edge = [1, 0.96, rose];
+    walls.add(reefSurface([[0.44, -0.06, plum], [0.57, 0.53, rose], edge], 12, flare)
+      .applyMatrix4(frame));
+    lips.add(reefSurface([edge, [0.98, 1.04, cream], [0.81, 1.0, blush],
+      [0.48, 0.62, plum], [0, 0.57, plum]], 12, flare).applyMatrix4(frame));
   }
   walls.finish();
   lips.finish();
