@@ -28,8 +28,7 @@ function field() {
       return {
         count: grass.count,
         matrices: grass.instanceMatrix.array.slice(0, grass.count * 16),
-        colors: grass.instanceColor.array.slice(0, grass.count * 3),
-        wind: grass.geometry.attributes.aWindSeed.array.slice(0, grass.count),
+        tintWind: grass.geometry.attributes.aTintWind.array.slice(0, grass.count * 4),
         nextRoll: Math.random(),
       };
     } finally {
@@ -78,8 +77,11 @@ for (let i = 0; i < attributes.position.count; i++) {
 }
 
 assert.ok(!mesh.material.vertexColors || attributes.color, 'Unbound vertex colors black out the instance tint.');
-assert.ok(mesh.instanceColor.count > mesh.count, 'Reserved density slots need colors too.');
-assert.equal(mesh.instanceColor.count, attributes.aWindSeed.count);
+const packed = attributes.aTintWind;
+assert(packed.normalized && packed.array instanceof Uint8Array);
+assert.equal(packed.count, mesh.instanceMatrix.count, 'Every slider slot needs tint and wind.');
+assert.equal(packed.array.byteLength, packed.count * 4);
+assert.equal(mesh.instanceColor, null);
 
 const camera = new THREE.PerspectiveCamera(38, 1.6, 0.03, 400);
 const renderer = { getCurrentViewport: v => v.set(0, 0, 1600, 1000) };
@@ -139,7 +141,7 @@ const inspect = makeGrassMaterial(biome, { disableFade: true });
 assert.deepEqual(inspect.uniforms.uBladeProfile.value.toArray(), [1, 1, 0.5]);
 assert.equal(inspect.blade.index.count, 18);
 const live = field();
-assert.deepEqual(mesh.instanceColor.array, live.instanceColor.array, 'Tint must repeat by seed.');
+assert.deepEqual(mesh.geometry.attributes.aTintWind.array, live.geometry.attributes.aTintWind.array, 'Tint must repeat by seed.');
 mesh.onBeforeRender(renderer, null, new THREE.OrthographicCamera(-80, 80, 50, -50));
 assert.equal(mesh.geometry.drawRange.count, 18, 'A separate portal field keeps its original detail.');
 
@@ -151,10 +153,13 @@ try {
     mesh.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0, 0));
   }
   tintGrassField(mesh, 3, (x) => x, new THREE.Vector2(1, 0));
-  const colors = mesh.instanceColor;
+  const colors = mesh.geometry.attributes.aTintWind;
+  assert(Math.abs(colors.getW(0) - 0.5) <= 1 / 255);
+  assert(Math.abs(colors.getX(2) * 2 - (1.05 + 4 * 0.055 * 0.52)) <= 1 / 255,
+    'Preserve linear tints above one within half a quantization step.');
   assert.ok(Math.abs(colors.getX(0) - colors.getX(1)) < 0.01, 'Neighboring blades share the same wash.');
   assert.ok(colors.getX(0) < colors.getX(2) && colors.getZ(0) > colors.getZ(2), 'A warm patch gains red and loses blue.');
-  assert.equal(rolls, 6, 'Changing the color roll count shifts all subsequent world generation.');
+  assert.equal(rolls, 9, 'Changing the wind or color roll count shifts all subsequent world generation.');
 } finally {
   Math.random = originalRandom;
 }

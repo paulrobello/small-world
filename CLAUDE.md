@@ -190,7 +190,7 @@ The grass shader runs a small **creature → blade bend** pass each frame, after
 
 ### Live grass density
 
-The density slider operates on `mesh.count` of the existing `InstancedMesh` — no rebuild, no regen. `makeGrassField` over-allocates slots up to `MAX_DENSITY_MULTIPLIER × biome stock` and stores both bounds on `state.grass` as `stockCount` (slider = 100%) and `maxPlaced` (slider = max). `applyGrassSettings` in `ui.js` computes `mesh.count = clamp(0, maxPlaced, round(stockCount × grassDensity))` and updates the `uHeightMul` uniform. Per-instance attributes (`aWindSeed`, `instanceColor`) are sized to `maxPlaced` so increasing density at runtime still has valid data behind the new visible blades. The grass-enabled toggle just forces `mesh.count = 0` while leaving `grassDensity` untouched, so re-enabling restores the previous look exactly.
+The density slider operates on `mesh.count` of the existing `InstancedMesh` — no rebuild, no regen. `makeGrassField` over-allocates slots up to `MAX_DENSITY_MULTIPLIER × biome stock` and stores both bounds on `state.grass` as `stockCount` (before applying the density multiplier) and `maxPlaced` (slider = max). `applyGrassSettings` in `src/ui/settings-panel.js` computes `mesh.count = clamp(0, maxPlaced, round(stockCount × grassDensity))` and updates the `uHeightMul` uniform. The normalized `aTintWind` attribute stores half the linear RGB tint and the wind seed in four bytes per tuft. It is sized to `maxPlaced` so increasing density at runtime still has valid data behind the new visible blades. The grass-enabled toggle just forces `mesh.count = 0` while leaving `grassDensity` untouched, so re-enabling restores the previous look exactly.
 
 ### Day/night cycle
 

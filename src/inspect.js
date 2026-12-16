@@ -303,10 +303,6 @@ const INSPECT_SCENERY_BUILDERS = {
     mesh.count = placed;
     mesh.instanceMatrix.needsUpdate = true;
 
-    const windSeeds = new Float32Array(mesh.count);
-    for (let i = 0; i < mesh.count; i++) windSeeds[i] = Math.random();
-    blade.setAttribute("aWindSeed", new THREE.InstancedBufferAttribute(windSeeds, 1));
-
     tintGrassField(mesh, mesh.count, clumpNoise, uniforms.uWindDir.value, 6);
 
     const g = new THREE.Group();

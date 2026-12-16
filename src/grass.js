@@ -205,7 +205,8 @@ export function makeGrassMaterial(biome, opts = {}) {
       "#include <common>",
       `#include <common>
         attribute float aTipFactor;
-        attribute float aWindSeed;
+        attribute vec4 aTintWind;
+        varying vec3 vGrassTint;
         varying float vTipFactor;
         uniform float uTime;
         uniform float uWindScale;
@@ -233,6 +234,7 @@ export function makeGrassMaterial(biome, opts = {}) {
       "#include <begin_vertex>",
       `#include <begin_vertex>
         {
+          vGrassTint = aTintWind.rgb * 2.0;
           float tip = aTipFactor;
           if (aTipFactor == 0.0) {
             transformed.xz *= uBladeProfile.x;
@@ -275,7 +277,7 @@ export function makeGrassMaterial(biome, opts = {}) {
             float amp = tip * tip
                       * uWindStrength
                       * gust
-                      * (0.75 + 0.5 * aWindSeed);
+                      * (0.75 + 0.5 * aTintWind.a);
             vec2 windWorld = bendDir * amp * 0.18;
             transformed.x += dot(axW, windWorld) * invXZScaleSq;
             transformed.z += dot(azW, windWorld) * invXZScaleSq;
@@ -326,11 +328,11 @@ export function makeGrassMaterial(biome, opts = {}) {
       replaceOrWarn(
         shader.fragmentShader,
         "#include <common>",
-        "#include <common>\nuniform vec3 uTipColor;\nvarying float vTipFactor;",
+        "#include <common>\nuniform vec3 uTipColor;\nvarying vec3 vGrassTint;\nvarying float vTipFactor;",
         "grass.fragment.common"
       ),
       "#include <color_fragment>",
-      "diffuseColor.rgb = mix(diffuseColor.rgb, uTipColor, vTipFactor * 0.85);\n#include <color_fragment>",
+      "diffuseColor.rgb = vGrassTint * mix(diffuseColor.rgb, uTipColor, vTipFactor * 0.85);\n#include <color_fragment>",
       "grass.fragment.color_fragment"
     );
   };
@@ -350,7 +352,10 @@ export function makeGrassMaterial(biome, opts = {}) {
  */
 export function tintGrassField(mesh, count, noise, windDir, scale = 1, randomFor = () => Math.random) {
   const matrices = mesh.instanceMatrix.array;
-  const colors = new Float32Array(count * 3);
+  // Normalized RGBA8: RGB stores half the linear tint (up to 1.88), A the
+  // wind seed. All wind rolls must precede tint rolls for seeded world parity.
+  const packed = new Uint8Array(count * 4);
+  for (let i = 0; i < count; i++) packed[i * 4 + 3] = Math.round(randomFor(i)() * 255);
   for (let i = 0; i < count; i++) {
     const x = matrices[i * 16 + 12] * scale;
     const z = matrices[i * 16 + 14] * scale;
@@ -360,11 +365,12 @@ export function tintGrassField(mesh, count, noise, windDir, scale = 1, randomFor
     const random = randomFor(i);
     const warmth = noise(along * 0.055, across * 0.13) + (random() - 0.5) * 0.32;
     const value = 0.88 + random() * 0.24;
-    colors[i * 3] = value * (1.05 + warmth * 0.52);
-    colors[i * 3 + 1] = value * (1.0 + warmth * 0.21);
-    colors[i * 3 + 2] = value * (1.0 - warmth * 0.24);
+    const gain = value * 127.5;
+    packed[i * 4] = Math.round(gain * (1.05 + warmth * 0.52));
+    packed[i * 4 + 1] = Math.round(gain * (1.0 + warmth * 0.21));
+    packed[i * 4 + 2] = Math.round(gain * (1.0 - warmth * 0.24));
   }
-  mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
+  mesh.geometry.setAttribute("aTintWind", new THREE.InstancedBufferAttribute(packed, 4, true));
 }
 
 function pointInExcludedCapsule(x, z, c) {
@@ -426,7 +432,7 @@ function setUpGrassDetail(mesh, uniforms) {
  * @param {number} [opts.initialDensity] - starting `mesh.count` fraction of stock; defaults to `state.userSettings.grassDensity` or 1.0.
  * @returns {THREE.InstancedMesh|null} the grass mesh, or `null` if the biome's density is 0.
  *   Also sets `state.grass = { mesh, uniforms, stockCount, maxPlaced }` — `stockCount` is the
- *   100%-slider instance count, `maxPlaced` is the allocated slot ceiling the slider can reach.
+ *   unscaled biome count, `maxPlaced` is the allocated slot ceiling the slider can reach.
  */
 export function makeGrassField(
   biome,
@@ -546,12 +552,6 @@ export function makeGrassField(
   const initialDensity = opts.initialDensity ?? state.userSettings.grassDensity ?? 1.0;
   mesh.count = Math.min(maxPlaced, Math.max(0, Math.round(stockCount * initialDensity)));
   mesh.instanceMatrix.needsUpdate = true;
-
-  // Per-instance attributes (wind seed, color) are sized to the allocated
-  // slot count so any future `mesh.count` raise still has valid data.
-  const windSeeds = new Float32Array(maxPlaced);
-  for (let i = 0; i < maxPlaced; i++) windSeeds[i] = randomFor(i)();
-  blade.setAttribute("aWindSeed", new THREE.InstancedBufferAttribute(windSeeds, 1));
 
   tintGrassField(mesh, maxPlaced, clumpNoise, uniforms.uWindDir.value, 1, randomFor);
 
