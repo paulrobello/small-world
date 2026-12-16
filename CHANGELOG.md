@@ -5,6 +5,30 @@
 > folded into the adjacent 1.3.3 and 1.3.6 entries — which is why the history
 > below jumps from 1.3.3 to 1.3.6.
 
+## 1.8.0 - 2026-12-16
+
+### Added
+
+- Inspect a flock bird up close and step through its wingbeats.
+- Walkers now have button noses and cream bibs. Creatures glance toward turns, blink and sway their antennae. Fliers and fish bank as they turn.
+
+### Changed
+
+- Doubled grass density at the default setting while reducing the memory each blade needs for tint and wind.
+- Refined fairy rings, reefs, marsh lanterns and berry bushes. Simplified distant leaves, ferns and creature legs, and reduced each flock bird to one draw call.
+- Updated Three.js to r187 and preserved seeded world layouts.
+
+### Fixed
+
+- Walkers settle their paws when they stop and leave footprints at touchdown.
+- Aligned the sun and moon with the day cycle and preserved more detail in dark biomes.
+- Skipped out-of-reach grass when picking photo and inspection subjects.
+
+### Verified
+
+- Checked creature movement in hardware-accelerated Chromium and compared creature draw calls in Verdant Grove and Mushroom Grove.
+- Ran the seeded world, animation and rendering regression tests as part of the release gate.
+
 ## 1.7.0 - 2026-12-15
 
 ### Added
