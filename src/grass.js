@@ -383,6 +383,44 @@ function pointInExcludedCapsule(x, z, c) {
 }
 
 /**
+ * Grass transforms are fixed after placement. Reject roots outside the
+ * longest blade's reach before building per-instance world matrices.
+ * @param {THREE.InstancedMesh} field
+ * @param {number} maxScale - largest axis scale across all density slots
+ */
+function setUpGrassPicking(field, maxScale) {
+  const positions = field.geometry.attributes.position;
+  const root = new THREE.Vector3();
+  let radiusSq = 0;
+  for (let i = 0; i < positions.count; i++) {
+    radiusSq = Math.max(radiusSq, root.fromBufferAttribute(positions, i).lengthSq());
+  }
+  // Include rounding from the float32 instance transforms.
+  radiusSq *= maxScale * maxScale * 1.00001;
+  const matrix = new THREE.Matrix4();
+  const localRay = new THREE.Ray();
+  let blade;
+  field.raycast = (raycaster, hits) => {
+    if (!field.count) return;
+    blade ??= new THREE.Mesh(field.geometry, field.material);
+    localRay.copy(raycaster.ray).applyMatrix4(matrix.copy(field.matrixWorld).invert());
+    const data = field.instanceMatrix.array;
+    for (let i = 0; i < field.count; i++) {
+      root.fromArray(data, i * 16 + 12);
+      if (localRay.distanceSqToPoint(root) > radiusSq) continue;
+      field.getMatrixAt(i, matrix);
+      blade.matrixWorld.multiplyMatrices(field.matrixWorld, matrix);
+      const start = hits.length;
+      blade.raycast(raycaster, hits);
+      for (let j = start; j < hits.length; j++) {
+        hits[j].instanceId = i;
+        hits[j].object = field;
+      }
+    }
+  };
+}
+
+/**
  * Keep the projected area of the unbent blade constant as the bend row
  * rises to meet the tip. Only the root triangle on each plane survives.
  * @param {THREE.InstancedMesh} mesh
@@ -485,6 +523,7 @@ export function makeGrassField(
   const q = new THREE.Quaternion();
   const s = new THREE.Vector3();
   const e = new THREE.Euler();
+  let maxScale = 0;
   let placed = 0;
   let attempts = 0;
   let patchHeight = null;
@@ -539,6 +578,7 @@ export function makeGrassField(
       (random() - 0.5) * 0.18
     );
     q.setFromEuler(e);
+    maxScale = Math.max(maxScale, s.x, s.y);
     m.compose(v, q, s);
     mesh.setMatrixAt(placed, m);
     placed++;
@@ -553,6 +593,7 @@ export function makeGrassField(
   mesh.count = Math.min(maxPlaced, Math.max(0, Math.round(stockCount * initialDensity)));
   mesh.instanceMatrix.needsUpdate = true;
 
+  setUpGrassPicking(mesh, maxScale);
   tintGrassField(mesh, maxPlaced, clumpNoise, uniforms.uWindDir.value, 1, randomFor);
 
   // Apply the user's initial height multiplier (the uniform default is

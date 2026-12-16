@@ -163,3 +163,35 @@ try {
 } finally {
   Math.random = originalRandom;
 }
+
+// Compare actual intersections, including instance IDs and distances, against
+// Three's exhaustive picker at each detail level and after slider changes.
+{
+  const grass = field();
+  grass.position.set(4, -2, 7);
+  grass.rotation.y = 0.63;
+  grass.scale.setScalar(2.5);
+  grass.updateMatrixWorld();
+  const matrix = new THREE.Matrix4();
+  const ray = new THREE.Raycaster();
+  const expected = [];
+  const actual = [];
+  const stock = grass.count;
+  for (const count of [0, stock, grass.instanceMatrix.count]) {
+    grass.count = count;
+    grass.boundingSphere = null;
+    grass.getMatrixAt(Math.max(0, count - 1), matrix);
+    matrix.premultiply(grass.matrixWorld);
+    for (const faces of [2, 6]) {
+      grass.geometry.setDrawRange(0, faces * 3);
+      const target = new THREE.Vector3(0.01, 0.04, 0).applyMatrix4(matrix);
+      ray.ray.origin.set(0.01, 0.04, 1).applyMatrix4(matrix);
+      ray.ray.direction.subVectors(target, ray.ray.origin).normalize();
+      expected.length = actual.length = 0;
+      THREE.InstancedMesh.prototype.raycast.call(grass, ray, expected);
+      grass.raycast(ray, actual);
+      assert.deepEqual(actual, expected);
+      assert.equal(actual.some(hit => hit.instanceId === count - 1), count > 0);
+    }
+  }
+}
