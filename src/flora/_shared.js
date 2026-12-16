@@ -1043,3 +1043,84 @@ export function makePlainRockGeometry(radius, { shoulder = false } = {}) {
   geometry.computeVertexNormals();
   return geometry;
 }
+
+/**
+ * Leaf grids share the same edge and spine samples at island scale.
+ * @param {THREE.BufferGeometry} geo
+ * @param {{lengthSegs: number, length: number}} profile - even row count and blade length
+ */
+export function addLeafDetailRanges(geo, profile) {
+  const rows = profile.lengthSegs;
+  const stride = geo.attributes.position.count / (rows + 1);
+  geo.userData.leafLength = profile.length;
+  const indices = Array.from(geo.index.array);
+  const full = indices.length;
+  /** @param {number[]} columns @param {number} step */
+  function appendGrid(columns, step) {
+    const dy = stride * step;
+    for (let row = 0; row < rows; row += step) {
+      for (let i = 1; i < columns.length; i++) {
+        const a = row * stride + columns[i - 1];
+        const b = row * stride + columns[i];
+        indices.push(a, a + dy, b, b, a + dy, b + dy);
+      }
+    }
+  }
+  if (stride === 9) {
+    geo.userData.detailCount = full;
+    appendGrid([0, 3, 4, 5, 8], 1);
+  }
+  geo.userData.farStart = indices.length;
+  appendGrid([0, (stride - 1) / 2, stride - 1], 2);
+  geo.setIndex(indices);
+  geo.setDrawRange(0, full);
+  return geo;
+}
+
+const leafViewCenter = new THREE.Vector3();
+const leafViewport = new THREE.Vector4();
+
+/**
+ * @this {THREE.InstancedMesh}
+ * @param {THREE.Camera} camera
+ */
+function selectLeafDetail(renderer, _scene, camera) {
+  // Sample the common tree origin so all bands and the outline switch together.
+  leafViewCenter.setFromMatrixPosition(this.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+  const depth = camera.isOrthographicCamera ? 1 : Math.max(0.001, -leafViewCenter.z);
+  const pixels = 0.5 * this.geometry.userData.leafLength * this.matrixWorld.getMaxScaleOnAxis() * camera.projectionMatrix.elements[5]
+    * renderer.getCurrentViewport(leafViewport).height / depth;
+  const { geometry } = this;
+  if (pixels < 21) {
+    const start = geometry.userData.farStart;
+    geometry.setDrawRange(start, geometry.index.count - start);
+  } else if (pixels < 52 && geometry.userData.detailCount) {
+    useCoarseLeafDetail.call(this);
+  }
+}
+
+// Three passes geometry in different argument slots for color and shadow draws.
+/** @this {THREE.InstancedMesh} */
+function useCoarseLeafDetail() {
+  const { geometry } = this;
+  const start = geometry.userData.detailCount ?? geometry.userData.farStart;
+  const end = geometry.userData.detailCount ? geometry.userData.farStart : geometry.index.count;
+  geometry.setDrawRange(start, end - start);
+}
+
+// Pooled geometry must be back at full detail for picking and sibling draws.
+/** @this {THREE.InstancedMesh} */
+function restoreLeafDetail() {
+  const { geometry } = this;
+  geometry.setDrawRange(0, geometry.userData.detailCount ?? geometry.userData.farStart);
+}
+
+/** @param {THREE.InstancedMesh} mesh */
+export function setUpLeafDetail(mesh) {
+  mesh.onBeforeRender = selectLeafDetail;
+  mesh.onAfterRender = restoreLeafDetail;
+  if (mesh.castShadow) {
+    mesh.onBeforeShadow = useCoarseLeafDetail;
+    mesh.onAfterShadow = restoreLeafDetail;
+  }
+}

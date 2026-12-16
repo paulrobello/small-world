@@ -4,7 +4,7 @@ import {
   makeLeafballTreeLeafPBRMaterial,
   makeLeafballTreeTrunkPBRMaterial,
 } from "../pbr.js";
-import { pooled, joinFloraParts, skipFloraUUIDs, applyLeafPlateWind, applyLeafPlateGradient, makeInstancedLeafBatch, shouldUseLeafballCanopyShadowProxy, makeLeafballCanopyShadowProxy, getLeafballTreePalette } from "./_shared.js";
+import { pooled, joinFloraParts, skipFloraUUIDs, applyLeafPlateWind, applyLeafPlateGradient, makeInstancedLeafBatch, addLeafDetailRanges, setUpLeafDetail, shouldUseLeafballCanopyShadowProxy, makeLeafballCanopyShadowProxy, getLeafballTreePalette } from "./_shared.js";
 
 /**
  * Builds a simple low-poly tree: a trunk cylinder and a single jittered
@@ -64,74 +64,7 @@ function buildCanopyLeaf(profile) {
     secondaryRibLift: 0.018,
     secondaryRibFrequency: 8.5,
   });
-  return addLeafDetailRanges(geo, profile.lengthSegs, 9);
-}
-
-/**
- * Both surfaces follow the same edge and spine samples at island scale.
- * @param {THREE.BufferGeometry} geo
- * @param {number} rows
- * @param {number} stride - vertices per row, 9 for the fill or 3 for the outline
- */
-function addLeafDetailRanges(geo, rows, stride) {
-  const indices = Array.from(geo.index.array);
-  const full = indices.length;
-  function appendGrid(columns, step) {
-    const dy = stride * step;
-    for (let row = 0; row < rows; row += step) {
-      for (let i = 1; i < columns.length; i++) {
-        const a = row * stride + columns[i - 1];
-        const b = row * stride + columns[i];
-        indices.push(a, a + dy, b, b, a + dy, b + dy);
-      }
-    }
-  }
-  if (stride === 9) {
-    geo.userData.detailCount = full;
-    appendGrid([0, 3, 4, 5, 8], 1);
-  }
-  geo.userData.farStart = indices.length;
-  appendGrid([0, (stride - 1) / 2, stride - 1], 2);
-  geo.setIndex(indices);
-  geo.setDrawRange(0, full);
-  return geo;
-}
-
-const leafViewCenter = new THREE.Vector3();
-const leafViewport = new THREE.Vector4();
-
-/**
- * @this {THREE.InstancedMesh}
- * @param {THREE.Camera} camera
- */
-function selectLeafDetail(renderer, _scene, camera) {
-  // Sample the common tree origin so all bands and the outline switch together.
-  leafViewCenter.setFromMatrixPosition(this.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
-  const depth = camera.isOrthographicCamera ? 1 : Math.max(0.001, -leafViewCenter.z);
-  const pixels = 0.21 * this.matrixWorld.getMaxScaleOnAxis() * camera.projectionMatrix.elements[5]
-    * renderer.getCurrentViewport(leafViewport).height / depth;
-  const { geometry } = this;
-  if (pixels < 21) {
-    const start = geometry.userData.farStart;
-    geometry.setDrawRange(start, geometry.index.count - start);
-  } else if (pixels < 52 && geometry.userData.detailCount) {
-    useCoarseLeafDetail.call(this);
-  }
-}
-
-// Three passes geometry in different argument slots for color and shadow draws.
-/** @this {THREE.InstancedMesh} */
-function useCoarseLeafDetail() {
-  const { geometry } = this;
-  const start = geometry.userData.detailCount;
-  geometry.setDrawRange(start, geometry.userData.farStart - start);
-}
-
-// Pooled geometry must be back at full detail for picking and sibling draws.
-/** @this {THREE.InstancedMesh} */
-function restoreLeafDetail() {
-  const { geometry } = this;
-  geometry.setDrawRange(0, geometry.userData.detailCount ?? geometry.userData.farStart);
+  return addLeafDetailRanges(geo, profile);
 }
 
 /**
@@ -269,7 +202,7 @@ export function leafballtree(biome) {
         pos.setY(i, y < 0 ? y * 1.04 : y);
         pos.setZ(i, pos.getZ(i) - 0.006);
       }
-      return addLeafDetailRanges(geo, leafProfile.lengthSegs, 3);
+      return addLeafDetailRanges(geo, leafProfile);
     });
     const leafOutlineMat = pooled("leafballtree.leaf.outline.mat", () =>
       applyLeafPlateWind(
@@ -362,8 +295,7 @@ export function leafballtree(biome) {
 
     const outline = makeInstancedLeafBatch(leafOutlineGeo, leafOutlineMat, leafBuckets.flat(), false);
     outline.renderOrder = -1;
-    outline.onBeforeRender = selectLeafDetail;
-    outline.onAfterRender = restoreLeafDetail;
+    setUpLeafDetail(outline);
     g.add(outline);
     skipFloraUUIDs(leafBuckets.length - 1);
     const [shadow, mid, light] = palette.leaves.map((color) => new THREE.Color(color));
@@ -372,12 +304,7 @@ export function leafballtree(biome) {
     for (let i = 0; i < leafBuckets.length; i++) {
       const leaves = makeInstancedLeafBatch(leafGeo, leafMats[i], leafBuckets[i], !useCanopyShadowProxy);
       if (!leaves) continue;
-      leaves.onBeforeRender = selectLeafDetail;
-      leaves.onAfterRender = restoreLeafDetail;
-      if (leaves.castShadow) {
-        leaves.onBeforeShadow = useCoarseLeafDetail;
-        leaves.onAfterShadow = restoreLeafDetail;
-      }
+      setUpLeafDetail(leaves);
       // Instance colors carry the full palette blend. Each material keeps
       // its own specular tint, shading and wind without tinting it twice.
       leaves.material.color.set(0xffffff);

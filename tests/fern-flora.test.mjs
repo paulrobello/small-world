@@ -5,7 +5,7 @@
 // (not the old cone-blade generator), and castShadow follows
 // shouldCastMicroFloraShadow per biome instead of always being on.
 import assert from 'node:assert/strict';
-import { Matrix4, Raycaster, Vector3 } from 'three';
+import { Matrix4, PerspectiveCamera, Raycaster, Vector3 } from 'three';
 import { BIOMES } from '../src/biomes.js';
 import { mulberry32 } from '../src/seed.js';
 
@@ -68,6 +68,18 @@ const fernGroup = withIsolatedFloraPool(() => {
 });
 
 const [stem, leaflets] = fernGroup.children;
+const camera = new PerspectiveCamera(38, 1, 0.03, 200);
+const renderer = { getCurrentViewport: v => v.set(0, 0, 1600, 1000) };
+const full = { start: 0, count: 8 * 4 * 6 };
+const far = { start: full.count, count: 4 * 2 * 6 };
+for (const [distance, range] of [[80, far], [2, full]]) {
+  camera.position.z = distance;
+  camera.updateMatrixWorld();
+  leaflets.onBeforeRender(renderer, null, camera);
+  assert.deepEqual(leaflets.geometry.drawRange, range);
+  leaflets.onAfterRender();
+  assert.deepEqual(leaflets.geometry.drawRange, full, 'Picking must still see the full leaf mesh');
+}
 assert(stem.isInstancedMesh && leaflets.isInstancedMesh, 'Two batches per plant.');
 assert.equal(fernGroup.userData.mergedPreviewGroups, stem.count);
 assert.equal(fernGroup.userData.mergedPreviewParts, 2 * (stem.count - 1));

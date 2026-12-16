@@ -5,7 +5,7 @@ import {
   makeMushroomCapPBRMaterial,
   makeMushroomUndersideMaterial,
 } from "../pbr.js";
-import { addCapsuleNeedles, joinFloraParts, skipFloraUUIDs, pooled, applyLeafPlateWind, applyDandylionHeadWind, makeInstancedLeafBatch, shouldCastMicroFloraShadow, getDandylionFloraPalette, makeMushroomStemGeometry, makeMushroomCapGeometry, makeMushroomUndersideGeometry, enableMushroomCapShadowUnderside, addGroveMushroomFamily } from "./_shared.js";
+import { addCapsuleNeedles, joinFloraParts, skipFloraUUIDs, pooled, applyLeafPlateWind, applyDandylionHeadWind, makeInstancedLeafBatch, addLeafDetailRanges, setUpLeafDetail, shouldCastMicroFloraShadow, getDandylionFloraPalette, makeMushroomStemGeometry, makeMushroomCapGeometry, makeMushroomUndersideGeometry, enableMushroomCapShadowUnderside, addGroveMushroomFamily } from "./_shared.js";
 
 /**
  * Builds a dandylion flora specimen: a curved wind-swayable stem, a ring of
@@ -556,7 +556,7 @@ export function fern(biome) {
       return geo;
     });
     const leafletGeo = pooled("fern.frond.leaflet.geo", () => {
-      const geo = buildLeafGeo({
+      const profile = {
         lengthSegs: 8,
         widthSegs: 4,
         length: 0.18,
@@ -572,7 +572,8 @@ export function fern(biome) {
         centerRibLift: 0.004,
         secondaryRibLift: 0.0025,
         secondaryRibFrequency: 5.8,
-      });
+      };
+      const geo = buildLeafGeo(profile);
       geo.rotateZ(Math.PI);
       const { uv } = geo.attributes;
       const colors = new THREE.BufferAttribute(new Float32Array(uv.count * 3), 3);
@@ -584,7 +585,7 @@ export function fern(biome) {
         colors.setXYZ(i, light * (0.88 + t * 0.28 + rib), light, light * (1.06 - t * 0.28));
       }
       geo.setAttribute("color", colors);
-      return geo;
+      return addLeafDetailRanges(geo, profile);
     });
     const yAxis = new THREE.Vector3(0, 1, 0);
     const fronds = 5 + Math.floor(Math.random() * 3);
@@ -641,6 +642,7 @@ export function fern(biome) {
     }
     leaves.count = leafCount;
     stems.castShadow = leaves.castShadow = castMicroShadow;
+    setUpLeafDetail(leaves);
     g.add(stems, leaves);
     g.userData.mergedPreviewParts = 2 * (fronds - 1);
     g.userData.mergedPreviewGroups = fronds;
